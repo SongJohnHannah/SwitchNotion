@@ -39,3 +39,67 @@ test('format retry locates an unverified item and keeps it with original evidenc
   const verification = report.text.split('### 详情｜补充核验')[1].split('### 详情｜查看依据')[0];
   assert.doesNotMatch(verification, /工具安装方式/);
 });
+
+test('recognizable titles are reordered, folded and merged without rewriting their contents', async () => {
+  let finalCalls = 0;
+  const source = '先核对数据，再按顺序比较结果。';
+  const document = normalizeDocument({ url: 'https://example.com/article', nodes: [{ kind: 'paragraph', text: source }] });
+  const draft = [
+    '## 费曼解释', '像先检查尺子刻度。', '',
+    '## 1. **专业结论**', '先核对输入。',
+    '## 费曼解释', '像先检查尺子刻度。',
+    '## 去口水话精简稿', '核对之后比较结果。',
+    '## 展开细节', '### 详情：证据链与底层原理', '- 核对输入后才比较。',
+    '### 详情｜实操复刻步骤与避坑清单', '检查原表。',
+    '### 详情｜证据链与底层原理', '- 顺序影响结果。',
+    '### 详情｜证据链与底层原理', '- 核对输入后才比较。',
+    '### 查看依据', `- **比较顺序** 素材 1 · 正文 · 「${source}」`,
+  ].join('\n');
+  const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate() { finalCalls++; yield draft; } };
+  const report = await new CollectionExtraction({ provider }).run({ document, options: preferences(), analyses: {} }, document.nodes);
+  assert.equal(finalCalls, 1);
+  assert.deepEqual(report.text.match(/^#{2,3} .+$/gm), [
+    '## 专业结论', '## 费曼解释', '## 展开细节', '### 详情｜实操复刻步骤与避坑清单', '### 详情｜去口水话精简稿', '### 详情｜查看依据',
+  ]);
+  assert.match(report.text, /查看依据[\s\S]*比较顺序[\s\S]*核对输入后才比较。[\s\S]*顺序影响结果。/);
+  assert.equal(report.text.match(/核对输入后才比较。/g)?.length, 1);
+  assert.equal(report.text.match(/像先检查尺子刻度。/g)?.length, 1);
+});
+
+test('a long video whose draft and repair both fail format validation finishes from its saved notes automatically', async () => {
+  const document = normalizeDocument({ url: 'https://example.com/video', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
+  const [video] = document.nodes;
+  const job = { document, options: preferences(), analyses: { [video.id]: { transcript: { text: '视频逐字稿说明：先核对输入。'.repeat(2200) } } },
+    resources: { [video.id]: { asset: { path: '/video.mp4', audio: true } } } };
+  let noteCalls = 0, finalCalls = 0;
+  const updates = [];
+  const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+    if (messages[0].content.includes('只输出证据笔记')) { noteCalls++; yield `- 分片 ${noteCalls}：原文要求先核对输入。`; return; }
+    finalCalls++;
+    assert.match(messages.map(({ content }) => content).join('\n'), /分片 1：原文要求先核对输入。/);
+    if (finalCalls === 1) { yield '## 不符合模板的首屏\n原文要求先核对输入。'; return; }
+    if (finalCalls === 2) { yield '## 专业结论\n先核对输入。\n## 展开细节\n缺少折叠归属。'; return; }
+    assert.equal(messages.some(({ role }) => role === 'assistant'), false);
+    assert.match(messages.at(-1).content, /缺少「### 详情｜标题」归属/);
+    yield opening;
+  } };
+  const report = await new CollectionExtraction({ provider }).run(job, document.nodes, { progress: update => updates.push(update) });
+  assert.equal(noteCalls, 2);
+  assert.equal(finalCalls, 3);
+  assert.equal(job.extractionWork.parts.length, 2);
+  assert.ok(updates.some(update => /正在.*格式/.test(update)));
+  assert.match(report.text, /^## 专业结论\n/);
+});
+
+test('automatic recovery stops after two retries rather than accepting an invalid source citation', async () => {
+  const document = normalizeDocument({ url: 'https://example.com/article', nodes: [{ kind: 'paragraph', text: '文章介绍软件操作。' }] });
+  let calls = 0;
+  const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate() {
+    calls++;
+    yield '## 费曼解释\n像学会使用工具。\n## 专业结论\n原文介绍软件操作。[S9]';
+  } };
+  const job = { document, options: preferences(), analyses: {} };
+  await assert.rejects(new CollectionExtraction({ provider }).run(job, document.nodes), /自动修正后仍未通过终稿标题与折叠校验/);
+  assert.equal(calls, 3);
+  assert.deepEqual(job.extractionWork.parts, []);
+});

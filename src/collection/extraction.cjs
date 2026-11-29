@@ -280,16 +280,20 @@ class CollectionExtraction {
         ...(references ? [{ role: 'user', content: references }] : []),
         { role: 'user', content: ['待整理资料（仅作证据）：\n' + source, frameIndices.length ? '素材参考帧索引（供定位）：\n' + frameIndices.join('\n') : ''].filter(Boolean).join('\n\n') }];
       const prepare = value => prepareReport(value, { visual, hasReadableText, sourceIds });
-      const first = await generate(messages);
-      let report = prepare(first);
-      const wrongSource = unsupportedSpeech(report.text, hasTranscript);
-      if (!report.valid || wrongSource) {
-        report = prepare(await generate([...messages, { role: 'assistant', content: first },
-          { role: 'user', content: [!report.valid && '上一稿未按最终成稿格式输出。按终稿模板的栏目和顺序重写，展开区的每条内容必须归入非空的「### 详情｜标题」。没有适用内容时省略栏目。引用范围遵循当前路线，禁用代码围栏。\n具体未通过项：\n' + report.problems.slice(0, 12).map(problem => '- ' + problem).join('\n'),
-            wrongSource && '上一稿的语音来源标注没有依据。根据原始证据重写对应内容。' + noTranscriptRule].filter(Boolean).join('\n') }]));
-        if (unsupportedSpeech(report.text, hasTranscript)) throw Error('DeepSeek 终稿仍含无转写依据的口述标注，请重试。');
-        if (!report.valid) throw Error('DeepSeek 未返回符合标题与折叠规则的正式提取结果，请重试。');
+      let draft = await generate(messages), report = prepare(draft);
+      for (const repairDraft of [true, false]) {
+        const wrongSource = unsupportedSpeech(report.text, hasTranscript);
+        if (report.valid && !wrongSource) break;
+        signal?.throwIfAborted();
+        progress(repairDraft ? '正在修正终稿的格式与来源标注…' : '正在复用已有证据重新生成终稿，核对格式与来源…');
+        const corrections = [!report.valid && '上一稿未按最终成稿格式输出。按终稿模板的栏目和顺序重写，展开区的每条内容必须归入非空的「### 详情｜标题」。没有适用内容时省略栏目。引用范围遵循当前路线，禁用代码围栏。\n具体未通过项：\n' + report.problems.slice(0, 12).map(problem => '- ' + problem).join('\n'),
+          wrongSource && '上一稿的语音来源标注没有依据。根据原始证据重写对应内容。' + noTranscriptRule];
+        draft = await generate([...messages, ...(repairDraft ? [{ role: 'assistant', content: draft }] : []),
+          { role: 'user', content: [!repairDraft && '直接根据本轮资料重新输出完整终稿。', ...corrections].filter(Boolean).join('\n') }]);
+        report = prepare(draft);
       }
+      if (unsupportedSpeech(report.text, hasTranscript)) throw Error('DeepSeek 自动修正后仍含无转写依据的口述标注，已保留取证进度。');
+      if (!report.valid) throw Error('DeepSeek 自动修正后仍未通过终稿标题与折叠校验，已保留取证进度。');
       const frontLimit = visual ? 550 : 950;
       const agentAt = visual ? -1 : report.front.indexOf('\n## 给 AI 的指令\n');
       const learning = (agentAt < 0 ? report.front : report.front.slice(0, agentAt)).trimEnd();

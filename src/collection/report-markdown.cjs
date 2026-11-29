@@ -1,6 +1,7 @@
 const { reportDetail } = require('./model.cjs');
 
-const detailsHeading = '## 展开细节';
+const detailsTitle = '展开细节';
+const detailsHeading = `## ${detailsTitle}`;
 const verificationTitle = '补充核验';
 const evidenceTitle = '查看依据';
 const evidenceHeading = `### 详情｜${evidenceTitle}`;
@@ -33,41 +34,52 @@ function withoutFences(markdown) {
   return text;
 }
 
-function inOrder(actual, expected) {
-  let previous = -1;
-  for (const item of actual) {
-    const index = expected.indexOf(item);
-    if (index <= previous) return false;
-    previous = index;
-  }
-  return true;
+function cleanTitle(title) {
+  return title.replace(/[ \t]+#+$/, '').replace(/^\d+[.．、)）][ \t]*/u, '').replace(/^\*\*(.+)\*\*$/u, '$1').trim();
+}
+
+function orderSections(sections, titles) {
+  const byTitle = new Map(titles.map(title => [title, new Map()]));
+  for (const { title, body } of sections) byTitle.get(title)?.set(body.trim(), body);
+  return [...byTitle].filter(([, bodies]) => bodies.size).map(([title, bodies]) => ({ title, body: [...bodies.values()].join('\n\n') }));
 }
 
 function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
   const opening = [], details = [], problems = [];
-  const reject = message => { invalid = true; if (!problems.includes(message)) problems.push(message); };
+  const reject = message => { if (!problems.includes(message)) problems.push(message); };
+  const expected = visual ? visualOpening : contentOpening;
   const expectedDetails = visual ? visualDetails : contentDetails;
-  let inDetails = false, current, invalid = false;
+  const openingProblem = '首屏必须从非空的「' + expected[0] + '」开始，其他适用栏目为「' + expected.slice(1).join(' → ') + '」，只用二级标题。';
+  let inDetails = false, current;
   const input = withoutFences(markdown);
-  const normalized = visual ? input.replace(/^## 蒸馏到我的视频[ \t]*$/gm, `## ${videoAdaptationTitle}`) : input;
-  for (const line of normalized.split('\n')) {
+  for (const line of input.split('\n')) {
     const heading = line.match(/^(#+)[ \t]+(.+?)\s*$/);
-    if (!inDetails && heading?.[1] === '##' && heading[2] === '展开细节') { inDetails = true; continue; }
-    if (!inDetails) { opening.push(line); continue; }
-    const explicit = line.trimEnd().match(reportDetail)?.[1];
-    const implicit = heading?.[1] === '###' && (!current || expectedDetails.includes(heading[2])) ? heading[2] : '';
-    const title = explicit || implicit;
-    if (title) { current = { title, lines: [] }; details.push(current); continue; }
+    const level = heading?.[1], label = heading ? cleanTitle(heading[2]) : '';
+    if (level === '##' && label === detailsTitle) { inDetails = true; current = undefined; continue; }
+    const explicit = level === '###' && `### ${label.replace(/^详情[ \t]*[：:]/u, '详情｜')}`.match(reportDetail)?.[1];
+    const namedDetail = (level === '##' || level === '###') && expectedDetails.includes(label);
+    const firstDetail = inDetails && !current && level === '###';
+    const implicit = namedDetail || firstDetail ? label : '';
+    const title = explicit ? cleanTitle(explicit) : implicit;
+    if (title) { inDetails = true; current = { title, lines: [] }; details.push(current); continue; }
+    if (!inDetails) {
+      const title = visual && label === '蒸馏到我的视频' ? videoAdaptationTitle : label;
+      if ((level === '##' || level === '###') && expected.includes(title)) {
+        current = { title, lines: [] }; opening.push(current); continue;
+      }
+      if (heading || !current && line.trim()) reject(openingProblem);
+      if (current) current.lines.push(line);
+      continue;
+    }
     if (!line.trim()) { if (current) current.lines.push(''); continue; }
     if (!current) { reject('展开细节中的正文缺少「### 详情｜标题」归属。'); continue; }
     const content = line.trim();
     const overview = pyramidDetails.has(current.title) && !current.lines.some(Boolean) && !listMarker.test(content);
     current.lines.push(heading ? `- **${heading[2]}**` : visual ? line : overview ? content : `- ${content.replace(listMarker, '')}`);
   }
-  let front = opening.join('\n').trim();
-  const expected = visual ? visualOpening : contentOpening;
-  const headings = [...front.matchAll(/^(#+)[ \t]+(.+?)\s*$/gm)].map(match => match[1] === '##' ? match[2] : '');
-  if (!front.startsWith(`## ${expected[0]}\n`) || !inOrder(headings, expected) || front.split(/^##[ \t]+.+$/m).slice(1).some(body => !body.trim())) reject('首屏必须按「' + expected.join(' → ') + '」排列适用的非空栏目，只用二级标题。');
+  const openingSections = orderSections(opening.map(({ title, lines }) => ({ title, body: lines.join('\n') })).filter(({ body }) => body.trim()), expected);
+  if (openingSections[0]?.title !== expected[0]) reject(openingProblem);
+  let front = openingSections.map(({ title, body }) => `## ${title}\n${body}`).join('\n').trim();
   const agentHeading = '\n## 给 AI 的指令\n', agentAt = visual ? -1 : front.indexOf(agentHeading);
   if (agentAt >= 0) {
     const before = front.slice(0, agentAt).trimEnd(), agent = front.slice(agentAt + agentHeading.length);
@@ -79,6 +91,7 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
     const body = !visual && pyramidDetails.has(title) ? text.replace(/^([^-\n][^\n]*)\n(?=- )/u, '$1\n\n') : text;
     if (!body || visual && !hasReadableText && /^(?:表达手法|口播脚本与表达)$/.test(title)) return [];
     if (visual) return [{ title, body }];
+    if (!expectedDetails.includes(title)) reject('展开栏目「' + title.slice(0, 150) + '」未在终稿模板中定义，请归入对应的栏目。');
     if (title === verificationTitle) {
       if (!sourceIds.size) return [];
       for (const line of lines) if (line.trim() && !line.match(/\[S\d+\]/g)?.some(id => sourceIds.has(id))) {
@@ -87,10 +100,10 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
     } else if (title !== evidenceTitle && /\[S\d+\]/.test(body)) reject('「' + title + '」含外部来源编号；外部资料只允许放在「补充核验」，原片证据不得混入外部结论。');
     return [{ title, body }];
   });
-  if (!visual && !inOrder(sections.map(({ title }) => title), contentDetails)) reject('展开栏目必须按「' + contentDetails.join(' → ') + '」排列适用项，不重复栏目。');
   if (!visual && /\[S\d+\]/.test(front)) reject('首屏含外部来源编号；外部资料只允许放在「补充核验」，首屏仅依据原素材。');
-  const detailText = sections.length ? [detailsHeading, ...sections.map(({ title, body }) => `### 详情｜${title}\n${body}`)].join('\n') : '';
-  return { valid: !invalid, problems, front, detailText, text: [front, detailText].filter(Boolean).join('\n\n') };
+  const folded = visual ? sections : orderSections(sections, expectedDetails);
+  const detailText = folded.length ? [detailsHeading, ...folded.map(({ title, body }) => `### 详情｜${title}\n${body}`)].join('\n') : '';
+  return { valid: !problems.length, problems, front, detailText, text: [front, detailText].filter(Boolean).join('\n\n') };
 }
 
 const sourceLabels = new Set(['正文', '正文摘录', '口述', '口播', '作者口述', '原作者口述', '原片口述', '语音转写', '逐字稿', 'ASR',
