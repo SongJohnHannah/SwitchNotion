@@ -3,9 +3,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { prepare, runtime, stateRoot } from './prepare-desktop.mjs';
-import { acceptRuntime, rollbackRuntime, previousRuntime, adapterHash, project } from './runtime-update.mjs';
-import { waitForRuntime } from './runtime-health.mjs';
+import { acceptRuntime, rollbackRuntime, previousRuntime, adapterHash, DesktopSourceError, project } from './runtime-update.mjs';
+import { openRunningWindow, waitForRuntime } from './runtime-health.mjs';
 import { launchLock } from './launch-lock.mjs';
 import platformModule from '../src/platform/index.cjs';
 
@@ -29,11 +30,29 @@ function systemProxyEnabled() {
 const macRuntime = platform.id === 'darwin' ? createRequire(import.meta.url)('../src/platform/macos-runtime.cjs') : null;
 const macRuntimeHealthFetch = macRuntime?.macRuntimeHealthFetch;
 const control = path.join(stateRoot, 'control.json');
+const entryScript = path.basename(process.argv[1] || '').toLowerCase();
+const windowTarget = platform.id === 'win32' ? /^open-(notion|settings|collection)\.mjs$/.exec(entryScript)?.[1] : undefined;
+const windowsBootstrap = platform.id === 'win32' && process.env.NOTION_SWITCH_WINDOWS_BOOTSTRAP === '1';
+delete process.env.NOTION_SWITCH_WINDOWS_BOOTSTRAP;
 fs.mkdirSync(stateRoot, { recursive: true });
-const releaseLaunch = launchLock(stateRoot); process.once('exit', releaseLaunch);
+let releaseLaunch;
+const lockDeadline = Date.now() + 45000;
+for (;;) {
+  try { releaseLaunch = launchLock(stateRoot); break; }
+  catch (error) {
+    if (!windowTarget || error.code !== 'LAUNCH_IN_PROGRESS' || Date.now() >= lockDeadline) throw error;
+    await sleep(200);
+  }
+}
+process.once('exit', releaseLaunch);
+// A different launcher may have finished starting the app while we waited.
+if (windowTarget && await openRunningWindow({ root: stateRoot, target: windowTarget })) {
+  console.log(JSON.stringify({ opened: true, reusedRunningPrototype: true }));
+  process.exit(0);
+}
 fs.writeFileSync(path.join(stateRoot, 'launcher.local.json'), JSON.stringify({ nodeExecutable: fs.realpathSync(process.execPath), projectDirectory: path.resolve(import.meta.dirname, '..') }), { mode: 0o600 });
 let anotherInstance = false;
-if (fs.existsSync(control)) {
+if (!windowTarget && fs.existsSync(control)) {
   try {
     const info = JSON.parse(fs.readFileSync(control, 'utf8'));
     const r = await fetch(`http://127.0.0.1:${info.port}/status`, { headers: { authorization: `Bearer ${info.token}` }, signal: AbortSignal.timeout(1000) });
@@ -48,7 +67,15 @@ if (anotherInstance) throw Error('另一个实例已经启动，请退出后重�
 // module is imported by a launcher, its arguments belong to that launcher.
 const directStart = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 launchStatus('正在准备运行文件；首次启动或同步更新可能需要几分钟…');
-const prepared = prepare(directStart ? process.argv[2] : undefined, { force: process.env.NOTION_SWITCH_FORCE_UPDATE === '1' });
+let prepared;
+try {
+  prepared = prepare(directStart ? process.argv[2] : undefined, { force: process.env.NOTION_SWITCH_FORCE_UPDATE === '1' });
+} catch (error) {
+  if (!(error instanceof DesktopSourceError) || !windowsBootstrap) throw error;
+  // launch.ps1 opens the installation picker only when preparation confirms it is needed.
+  console.error(error.message);
+  process.exit(20);
+}
 console.log(JSON.stringify(prepared));
 if (process.env.NOTION_SWITCH_CLIENT_UPDATE === '1' && prepared.adapterHash !== adapterHash(project)) throw Error('最新代码尚未接入，已保留此前运行版本。');
 const accelerator = createRequire(import.meta.url)('../src/notion-accelerator.cjs');

@@ -24,6 +24,7 @@ const { NativeMock, json } = require('./native-mock.cjs');
 const { NativeWriter } = require('./native-writer.cjs');
 const { createInlineReferenceReader } = require('./inline-references.cjs');
 const { adaptResponse } = require('./compat/response.cjs');
+const { assetCacheRevision, startAssetCache } = require('./asset-cache.cjs');
 const { localRecords } = require('./local-records.cjs');
 const { ProviderRouter } = require('./provider.cjs');
 const { WebSources } = require('./web-sources.cjs');
@@ -44,6 +45,7 @@ const { GeneratedFiles: SharedGeneratedFiles, xml: escapeFileText } = require('.
 const macFileDownloads = platform.id === 'darwin' ? require('./compat/macos-generated-files.cjs') : null;
 const GeneratedFiles = macFileDownloads?.MacGeneratedFiles || SharedGeneratedFiles;
 const { NotionRouter } = require('./notion-routing.cjs');
+const { pageId: notionPageId } = require('./notion-tools.cjs');
 const { createNotionMedia } = require('./notion-media-transfer.cjs');
 const { nativeModelCatalog } = require('./native-models.cjs');
 const { setupSettings, isSettings, createAuxiliaryWindow } = require('./settings-window.cjs');
@@ -172,6 +174,7 @@ settings.speech.audioImports = recordings;
 const nativeSpeech = new NativeSpeech({ speech: settings.speech, recordings, log }); settings.speech.native = nativeSpeech;
 const installed = new WeakSet();
 const cacheReady = new WeakMap();
+const cacheProfile = path.join(root, 'profile'), cacheRevision = assetCacheRevision(root);
 const compatibility = { adaptedAssets: [], automaticAssets: [], unsupportedAssets: [] };
 const endpoints = new Set(['runWriter', 'undoAgentServiceTurn', 'runInferenceTranscript', 'createAgentThread', 'createCalendarAgentThread', 'sendEventToAgentThread', 'sendEventToLegacyThread', 'listenToThreadTranscript', 'stopWorkflowAutomationRunThread']);
 function isNotion(hostname) { return hostname === 'notion.so' || hostname.endsWith('.notion.so') || hostname === 'notion.com' || hostname.endsWith('.notion.com'); }
@@ -414,16 +417,17 @@ function install(ses) {
   installed.add(ses);
   registerSelectionChatMenu(ses);
   registerThinkingMenuPreload(ses);
-  // Service-worker responses can bypass custom protocol handlers entirely.
-  // Clear derived assets before the first navigation, keeping cookies and
-  // local/IndexedDB workspace data intact in this isolated profile.
-  cacheReady.set(ses, app.whenReady().then(async () => {
-    await ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
-    await ses.clearCache();
-    log({ type: 'prototype-asset-cache-cleared' });
-  }));
+  const cache = startAssetCache({ session: ses, profile: cacheProfile, revision: cacheRevision, log, whenReady: app.whenReady() });
+  cacheReady.set(ses, cache.ready);
   const handle = ses.protocol.handle.bind(ses.protocol);
-  const workspaceRoute = (request, normal) => route(request, req => media.handle(req, ses, normal), ses);
+  const workspaceRoute = async (request, normal) => {
+    await cache.ready;
+    const upstream = req => {
+      if (cache.reuseHttp || !['GET', 'HEAD'].includes(req.method) || !isNotion(new URL(req.url).hostname)) return normal(req);
+      return normal(new Request(req, { cache: 'no-store' }));
+    };
+    return route(request, req => media.handle(req, ses, upstream), ses);
+  };
   // Wrap later protocol registrations too, preserving Notion's own handler as fallback.
   ses.protocol.handle = (scheme, handler) => handle(scheme, scheme === 'https' ? request => workspaceRoute(request, handler) : handler);
   handle('https', request => workspaceRoute(request, req => ses.fetch(req, { bypassCustomProtocolHandlers: true })));
@@ -449,18 +453,26 @@ app.on('web-contents-created', (_event, contents) => {
         if (arg.subtype === 'error' && /^(TypeError|ReferenceError|SyntaxError):/.test(arg.description || '')) log({ type: 'renderer-exception', detail: arg.description.slice(0, 4000) });
       }
     });
-    contents.debugger.sendCommand('Runtime.enable').catch(() => {});
-    // A restored Notion service worker can serve an unadapted asset without
-    // reaching protocol.handle. Keep this isolated prototype on the network
-    // path so the hash-checked compatibility patch runs on every launch.
-    contents.debugger.sendCommand('Network.enable').then(() => Promise.all([
+    // Keep renderer requests on the protocol handler. Its passthrough can
+    // still reuse the session's upstream HTTP cache. These commands can be
+    // acknowledged only after the first navigation starts the renderer.
+    Promise.all([
       contents.debugger.sendCommand('Network.setBypassServiceWorker', { bypass: true }),
       contents.debugger.sendCommand('Network.setCacheDisabled', { cacheDisabled: true })
-    ])).then(() => log({ type: 'prototype-asset-cache-bypassed' }))
+    ]).then(() => log({ type: 'prototype-asset-cache-bypassed' }))
       .catch(() => log({ type: 'prototype-asset-cache-bypass-failed' }));
+    contents.debugger.sendCommand('Runtime.enable').catch(() => {});
   } catch {}
   contents.on('did-fail-load', (_event, code, description, url, mainFrame) => { if (mainFrame) log({ type: 'load-failed', code, description, origin: (() => { try { return new URL(url).origin; } catch { return 'unknown'; } })() }); });
-  contents.on('did-finish-load', () => { let origin; try { origin = new URL(contents.getURL()).origin; } catch { origin = 'unknown'; } log({ type: 'page-loaded', origin }); });
+  contents.on('did-finish-load', () => {
+    let origin = 'unknown', workspacePage = false;
+    try {
+      const url = new URL(contents.getURL());
+      origin = url.origin;
+      if (url.hostname === 'app.notion.com') workspacePage = !!notionPageId(url.href);
+    } catch {}
+    log({ type: 'page-loaded', origin, ...(workspacePage ? { workspacePage: true } : {}) });
+  });
   contents.on('did-finish-load', () => {
     if (macFileDownloads) try { const url = new URL(contents.getURL()); if (url.protocol === 'https:' && isNotion(url.hostname)) void contents.executeJavaScript(macFileDownloads.downloadScript).catch(() => {}); } catch {}
   });

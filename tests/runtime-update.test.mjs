@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { prepareRuntime, acceptRuntime, rollbackRuntime, updateStatus } from '../scripts/runtime-update.mjs';
+import { prepareRuntime, acceptRuntime, rollbackRuntime, updateStatus, DesktopSourceError } from '../scripts/runtime-update.mjs';
 import { inspectDesktop } from '../scripts/desktop-compat.mjs';
 import { sha256, readArchive } from '../scripts/asar.mjs';
 import { launchLock } from '../scripts/launch-lock.mjs';
@@ -59,6 +59,17 @@ test('failed staging and incompatible releases keep the current runtime and orig
   build(f.source, '8.0.0'); assert.equal(prepareRuntime(f).updateStatus, 'blocked'); assert.equal(updateStatus(f).compatible, false);
   assert.deepEqual(fs.readFileSync(path.join(f.root, 'runtime/resources/app.asar')), before);
   assert.equal(fs.readdirSync(f.root).some(name => name.startsWith('runtime-staging-')), false);
+});
+
+test('only unavailable or incompatible installations require the first-launch picker', t => {
+  const f = fixture(t);
+  const platform = { ...f.platform, discoverInstallation: () => null };
+  assert.throws(() => prepareRuntime({ ...f, source: undefined, platform }), DesktopSourceError);
+  build(f.source, '8.0.0');
+  assert.throws(() => prepareRuntime(f), DesktopSourceError);
+  build(f.source, '7.40.20');
+  assert.throws(() => prepareRuntime({ ...f, copy: () => { throw Error('copy failure'); } }), error =>
+    !(error instanceof DesktopSourceError) && /copy failure/.test(error.message));
 });
 
 test('the last synchronization result reports its own status independently of current compatibility', t => {

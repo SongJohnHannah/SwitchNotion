@@ -10,9 +10,23 @@ export function launchLock(root) {
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       let active = true;
-      try { const { pid } = JSON.parse(fs.readFileSync(file, 'utf8')); if (!Number.isSafeInteger(pid) || pid <= 0) active = false; else { try { process.kill(pid, 0); } catch (e) { if (e.code === 'ESRCH') active = false; } } } catch { active = false; }
-      if (active) throw Error('NotionSwitch 正在准备启动，请稍候，不必重复点击。');
-      fs.unlinkSync(file);
+      let stat;
+      try {
+        stat = fs.statSync(file);
+        const { pid } = JSON.parse(fs.readFileSync(file, 'utf8')) ?? {};
+        if (!Number.isSafeInteger(pid) || pid <= 0) active = false;
+        else { try { process.kill(pid, 0); } catch (e) { if (e.code === 'ESRCH') active = false; } }
+      } catch (e) {
+        if (e.code === 'ENOENT') continue;
+        // A launcher can be between the exclusive open and its PID write.
+        if (!(e instanceof SyntaxError)) throw e;
+        active = Date.now() - stat.mtimeMs < 5000;
+      }
+      if (active) throw Object.assign(Error('NotionSwitch 正在准备启动，请稍候，不必重复点击。'), { code: 'LAUNCH_IN_PROGRESS' });
+      try {
+        const current = fs.statSync(file);
+        if (current.ino === stat.ino && current.mtimeMs === stat.mtimeMs) fs.unlinkSync(file);
+      } catch (e) { if (e.code !== 'ENOENT') throw e; }
     }
   }
   throw Error('NotionSwitch 启动锁暂时不可用，请稍后重试。');

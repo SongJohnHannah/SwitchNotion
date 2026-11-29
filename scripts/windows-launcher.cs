@@ -90,7 +90,7 @@ internal sealed class LaunchWindow : Form
         layout.Controls.Add(status, 0, 1);
         ProgressBar progress = new ProgressBar { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 28, Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 5) };
         layout.Controls.Add(progress, 0, 2);
-        Label hint = new Label { Text = "再次双击会结束上次启动并重新打开。", Dock = DockStyle.Fill, ForeColor = Color.DimGray, Font = new Font(Font.FontFamily, 9F), Margin = new Padding(0, 12, 0, 0) };
+        Label hint = new Label { Text = "再次双击可查看当前启动进度。", Dock = DockStyle.Fill, ForeColor = Color.DimGray, Font = new Font(Font.FontFamily, 9F), Margin = new Padding(0, 12, 0, 0) };
         layout.Controls.Add(hint, 0, 3);
         timer = new System.Windows.Forms.Timer { Interval = 150 };
         timer.Tick += Poll;
@@ -147,27 +147,6 @@ internal sealed class LaunchWindow : Form
         if (wake.WaitOne(0))
         {
             Show(); WindowState = FormWindowState.Normal; Activate();
-            try
-            {
-                if (child != null)
-                {
-                    if (!child.HasExited)
-                    {
-                        using (Process stop = Process.Start(new ProcessStartInfo
-                        {
-                            FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "taskkill.exe"),
-                            Arguments = "/PID " + child.Id + " /T /F",
-                            UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
-                        })) stop.WaitForExit(5000);
-                        if (!child.WaitForExit(5000)) throw new Exception("上次启动尚未退出，请稍后重新双击。");
-                    }
-                    child.Dispose(); child = null;
-                }
-                failure = null;
-                StartLaunch();
-            }
-            catch (Exception error) { Finish(error.Message); }
-            return;
         }
         if (child != null && child.HasExited)
         {

@@ -13,6 +13,7 @@ const stateOverride = process.env.NOTION_SWITCH_ROOT;
 if (stateOverride && !path.isAbsolute(stateOverride)) throw Error('运行资料目录必须是绝对路径。');
 export const stateRoot = stateOverride || path.join(project, '.notion-switch', ...(process.platform === 'darwin' ? ['mac-arm64'] : []));
 export const runtime = path.join(stateRoot, 'runtime');
+export class DesktopSourceError extends Error {}
 const { createDesktopPlatform } = platformModule;
 const readJson = file => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 function writeJson(file, value) { fs.writeFileSync(file + '.tmp', JSON.stringify(value, null, 2)); fs.renameSync(file + '.tmp', file); }
@@ -76,13 +77,14 @@ export function previousRuntime({ root = stateRoot } = {}) {
 }
 export function sourceDirectory(root = stateRoot, platform = createDesktopPlatform()) {
   const saved = readJson(local(root, 'prepared.json'));
-  return platform.discoverInstallation(root)?.appRoot || saved?.source || path.join(root, 'not-installed', 'Notion');
+  return platform.discoverInstallation(root)?.appRoot || saved?.source;
 }
 export function updateStatus({ root = stateRoot, platform = createDesktopPlatform(), source = sourceDirectory(root, platform) } = {}) {
   const prepared = readJson(local(root, 'prepared.json')), last = readJson(local(root, 'update-status.json')), previous = previousRuntime({ root });
   let candidate, error;
   try {
     platform.requireCapability('prepareRuntime');
+    if (!source) throw Error('未找到完整的官方 Notion 安装。');
     candidate = inspectDesktop(fs.readFileSync(platform.installationLayout(source).archive), platform.compatibility);
   }
   catch (e) { error = e.message; }
@@ -133,11 +135,13 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
   if (previous?.platform && previous.platform !== platform.id) throw Error('运行目录属于其他操作系统，请使用此电脑上的独立运行目录。');
   const validatedPrevious = previousRuntime({ root });
   if (previous?.pendingValidation && validatedPrevious && !validatedPrevious.pendingValidation) { rollbackRuntime({ root, platform, reason: '上次更新未完成启动验证，已自动恢复。' }); previous = readJson(marker); }
-  const sourceLayout = platform.installationLayout(path.resolve(source)), originalPath = sourceLayout.archive;
+  const sourceLayout = source && platform.installationLayout(path.resolve(source)), originalPath = sourceLayout?.archive;
   const runtimeLayout = platform.runtimeLayout(local(root, 'runtime'));
   const canReuse = () => fs.existsSync(runtimeLayout.executable) && fs.existsSync(runtimeLayout.archive);
-  const relative = path.relative(path.resolve(root), path.resolve(source));
-  if (!relative || !relative.startsWith('..') && !path.isAbsolute(relative)) throw Error('更新源不能位于原型资料目录中。');
+  if (source) {
+    const relative = path.relative(path.resolve(root), path.resolve(source));
+    if (!relative || !relative.startsWith('..') && !path.isAbsolute(relative)) throw Error('更新源不能位于原型资料目录中。');
+  }
   let stage, installed = false;
   try {
     const adapter = adapterHash(sourceProject), last = readJson(local(root, 'update-status.json'));
@@ -147,12 +151,12 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
       createHash('sha256').update(fs.readFileSync(path.join(runtimeLayout.resources, 'notion-switch/macos-adapter-loader.cjs'))).digest('hex') === bootstrap;
     let original, build, sourceError;
     try {
-      if (!platform.findInstallation(source, root)) throw Error('未找到完整的官方 Notion 安装，保留现有原型。');
+      if (!sourceLayout || !platform.findInstallation(source, root)) throw Error('未找到完整的官方 Notion 安装，保留现有原型。');
       original = fs.readFileSync(originalPath); build = inspectDesktop(original, platform.compatibility);
     } catch (error) {
       // An incompatible official update must not prevent fixes to an already
       // working, unchanged Mac bundle. Explicit upgrades still fail closed.
-      if (!sameBootstrap || force) throw error;
+      if (!sameBootstrap || force) throw new DesktopSourceError(error.message);
       sourceError = error; build = { hash: previous.sourceHash, version: previous.version };
     }
     const deferred = mac && previous && (sourceError || previous.sourceHash !== build.hash) && !force && canReuse();
@@ -195,6 +199,7 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     const message = /(?:sk-|ntn_|secret_)/.test(error.message) ? '更新未完成，保留现有原型。' : error.message;
     writeJson(local(root, 'update-status.json'), { status: 'blocked', message, checkedAt: new Date().toISOString() });
     if (previous && canReuse()) return { ...previous, updateStatus: 'blocked', message };
+    if (error instanceof DesktopSourceError) throw new DesktopSourceError(message);
     throw Error(message);
   }
 }
