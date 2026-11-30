@@ -47,6 +47,30 @@ test('an unavailable browser cannot hide the original downloader error', async (
   const { kit } = toolkit({ ytdlpDownload: async () => ({ ok: false, files: [], error: 'HTTP Error 502' }), ensureChromeRunning: async () => { throw Error('browser unavailable'); } });
   assert.match((await kit.download({ url: 'https://video.example/watch', mediaType: 'video' })).error, /502/);
 });
+
+test('an image-only request requires an actual image', async () => {
+  const { kit } = toolkit({ cdpScrape: async () => ({ ok: true, text: 'Page not found', files: [{ type: 'text', path: '/page.txt' }] }) });
+  const options = { url: 'https://example.com/image', mediaType: 'image' };
+  const result = await kit.download(options);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /未找到可提取的图片/);
+  assert.equal((await toolkit().kit.download(options)).ok, true);
+  assert.equal((await kit.download({ ...options, mediaType: 'text' })).ok, true);
+});
+
+test('a running browser with no results reports the scraper error', async () => {
+  const { kit } = toolkit({ cdpScrape: async () => ({ ok: false, error: '页面没有可提取的内容', files: [] }) });
+  const options = { url: 'https://example.com/image', mediaType: 'image' };
+  assert.equal((await kit.download(options)).error, '页面没有可提取的内容');
+  assert.match((await toolkit({ ensureChromeRunning: async () => false }).kit.download(options)).error, /CDP 不可用/);
+});
+
+test('MediaKit rejects unspecified IPv6 destinations', () => {
+  const { validateNetworkTarget } = load('network-policy.mjs', 'validateNetworkTarget', {});
+  assert.match(validateNetworkTarget('http://[::]/'), /不允许访问内网地址/);
+  assert.equal(validateNetworkTarget('https://example.com/'), null);
+});
+
 function downloader({ fail = false, retryThrows = false, reloads = 0 } = {}) {
   const calls = [], removed = [], argumentsSeen = [];
   const { ytdlpDownload } = load('ytdlp-tool.mjs', 'ytdlpDownload', {

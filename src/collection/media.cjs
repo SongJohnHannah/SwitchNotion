@@ -68,7 +68,8 @@ class CollectionMedia {
     if (direct) {
       const ext = new URL(node.url).pathname.match(/\.([a-zA-Z0-9]{2,5})$/)?.[1] || (node.kind === 'image' ? 'jpg' : node.kind === 'audio' ? 'mp3' : 'mp4');
       file = path.join(directory, 'original.' + ext.toLowerCase());
-      const cookies = await this.browser.cookies(node.url, signal);
+      const cookies = node.kind === 'image' && node.platform === 'x-public' && new URL(node.url).hostname === 'pbs.twimg.com'
+        ? [] : await this.browser.cookies(node.url, signal);
       const headers = { referer: node.sourceUrl || node.url, ...(cookies.length ? { cookie: cookies.map(c => c.name + '=' + c.value).join('; ') } : {}) };
       const result = await download(node.url, file, { signal, headers, proxy: this.browser.getSettings().proxy, mime: new RegExp('^(?:' + node.kind + '/|application/)') });
       const actualExtension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/avif': 'avif', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'video/mp4': 'mp4', 'video/webm': 'webm' }[result.contentType];

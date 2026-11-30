@@ -136,6 +136,7 @@ export class MediaKit {
             };
         }
         // Route D: Text/image on any site → CDP scrape
+        let scrapeError;
         if (!wantsVideo && await ensureBrowser()) {
             const cdpResult = await cdpScrape({
                 url, outputDir, browserBaseUrl,
@@ -143,8 +144,13 @@ export class MediaKit {
                 downloadVideos: false,
                 downloadText: !isVideoOnly,
             });
-            if (cdpResult.ok)
+            if (cdpResult.ok) {
+                if (isImageOnly && !cdpResult.files.some(file => file.type === "image")) {
+                    return { ok: false, method: "none", files: [], error: "未找到可提取的图片。", durationMs: Date.now() - start };
+                }
                 return cdpResult;
+            }
+            scrapeError = cdpResult.error;
         }
         // Route E: Video on unknown/overseas sites → yt-dlp
         if (wantsVideo) {
@@ -164,10 +170,11 @@ export class MediaKit {
                 durationMs: Date.now() - start,
             };
         }
-        // Route F: CDP unavailable for text/image
+        // Route F: text/image with no result
         return {
             ok: false, method: "none", files: [],
-            error: `浏览器 CDP 不可用，无法从 ${url} 提取内容。请确保 Chrome/Edge/Brave 已安装，或查看日志确认原因`,
+            error: browserBaseUrl ? scrapeError || "浏览器未找到可提取的内容。"
+                : `浏览器 CDP 不可用，无法从 ${url} 提取内容。请确保 Chrome/Edge/Brave 已安装，或查看日志确认原因`,
             durationMs: Date.now() - start,
         };
     }

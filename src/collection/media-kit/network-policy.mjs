@@ -54,7 +54,7 @@ function isPrivateIPv6(host) {
     // also rewrites IPv4-mapped IPv6 to its hex form
     // (e.g. "::ffff:127.0.0.1" → "::ffff:7f00:1").
     const stripped = host.replace(/^\[|\]$/g, "");
-    if (/^::1$/i.test(stripped))
+    if (/^::1?$/i.test(stripped))
         return true;
     if (/^fc[0-9a-f]{2}:/i.test(stripped))
         return true; // fc00::/7 ULA

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 // Only named public source files are copied. Browser profiles and credentials
 // are never inputs to this build step.
@@ -12,12 +13,27 @@ const requireSource = createRequire(path.join(source, 'package.json'));
 const ts = requireSource('typescript');
 const files = ['index', 'audio-extract', 'transcribe', 'cdp-client', 'cdp-scrape-tool', 'compressor',
   'domain-utils', 'network-policy', 'resolve-bin', 'safe-path', 'utils', 'videodl-tool', 'ytdlp-tool'];
-const manifest = { repository: 'https://github.com/SongJohnHannah/media-kit', version: '1.1.0', license: 'MIT', files: {} };
+const { version, license } = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
+const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+let commit;
+try {
+  if (path.relative(source, git('rev-parse', '--show-toplevel')) === '') {
+    git('diff', '--quiet', 'HEAD', '--', 'package.json', ...files.map(name => `src/${name}.ts`));
+    commit = git('rev-parse', 'HEAD');
+  }
+} catch { /* Non-Git and modified sources can still be identified by their file hashes. */ }
+const manifest = { repository: 'https://github.com/SongJohnHannah/media-kit', version, license, ...(commit ? { commit } : {}), files: {} };
 fs.mkdirSync(target, { recursive: true });
 for (const name of files) {
-  let text = fs.readFileSync(path.join(source, 'src', name + '.ts'), 'utf8');
+  let text = fs.readFileSync(path.join(source, 'src', name + '.ts'), 'utf8').replaceAll('\r\n', '\n');
   manifest.files[name + '.ts'] = createHash('sha256').update(text).digest('hex');
   if (name === 'index') text = text.replace(/export \{\s*browserCdpUrl,[\s\S]*?from "\.\/playwright-client\.js";/, '');
+  if (['index', 'cdp-scrape-tool', 'videodl-tool', 'ytdlp-tool'].includes(name)) {
+    const settings = name === 'index' || name === 'videodl-tool' ? '{ video: true }' : '';
+    text = 'import { defaultOutputDirectory } from "./default-output.js";\n' + text
+      .replace(/^import \{ toNativeOutputDir \} from "\.\/native-path\.js";\n/m, '')
+      .replace(/^const DEFAULT_OUTPUT_DIR = .+;$/m, `const DEFAULT_OUTPUT_DIR = defaultOutputDirectory(${settings});`);
+  }
   // Switch Notion owns compression and transcription, preserving originals.
   if (name === 'compressor') text = 'export async function compressIfNeeded(_files: unknown[]): Promise<void> {}';
   if (name === 'transcribe') text = 'export async function transcribeAudio(): Promise<any> { return {ok:false,error:"Use Switch Notion SpeechProvider"}; }';
@@ -57,5 +73,5 @@ for (const name of files) {
   fs.writeFileSync(path.join(target, name + '.mjs'), output);
 }
 fs.writeFileSync(path.join(target, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-fs.writeFileSync(path.join(target, 'NOTICE.md'), '# MediaKit\n\nVendored from [SongJohnHannah/media-kit](https://github.com/SongJohnHannah/media-kit), version 1.1.0, under its declared MIT license. Source hashes are in manifest.json.\n\nSwitch Notion disables automatic compression, legacy ASR, plaintext cookie caching, unrelated-tab cleanup and browser termination. It adds native PATH lookup, per-request cookie files and macOS visible browser support. Regenerate with `node scripts/vendor-media-kit.mjs /path/to/media-kit`.\n');
+fs.writeFileSync(path.join(target, 'NOTICE.md'), `# MediaKit\n\nVendored from [SongJohnHannah/media-kit](https://github.com/SongJohnHannah/media-kit), version ${version}${commit ? ` at commit \`${commit}\`` : ''}, under its declared ${license} license. Source hashes use LF line endings and are in manifest.json.\n\nSwitch Notion disables automatic compression, legacy ASR, plaintext cookie caching, unrelated-tab cleanup and browser termination. It adds native PATH lookup, per-request cookie files and macOS visible browser support. Regenerate the upstream snapshot with \`node scripts/vendor-media-kit.mjs /path/to/media-kit\` and reapply the local routing changes.\n`);
 console.log('Prepared MediaKit runtime: ' + files.length + ' modules.');

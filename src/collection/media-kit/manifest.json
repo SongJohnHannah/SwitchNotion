@@ -1,20 +1,21 @@
 {
   "repository": "https://github.com/SongJohnHannah/media-kit",
-  "version": "1.1.0",
+  "version": "1.5.3",
   "license": "MIT",
+  "commit": "520381aac367e73abd789b168c8974d35659a7ac",
   "files": {
-    "index.ts": "56e1b99df9e660bbe2be44d67090a51ab9fac8844ba403c647462454d96ddae6",
-    "audio-extract.ts": "f21d51a5823372514e29e3b2ba38a50529f4414b7085ec1bb4e3b32d273ab05c",
-    "transcribe.ts": "343e9e505cf2f69ab26849af6d59bf9af4b69ec5c92562449d889f73c9e4fd2a",
-    "cdp-client.ts": "6e801a1e682bd7dacedc2ab7ff3434b84d712f0e8c39692f295e7cb6a27d76e6",
-    "cdp-scrape-tool.ts": "3d3e55e80f170859f40fa61952fa78a19ef267a5d133b6557edb39c738e7abfa",
-    "compressor.ts": "e9abbd4d8763b7c653f458bdc6ae8d53b1e3fd378659620007da6b7e360722eb",
-    "domain-utils.ts": "a18b35577a783dfe51d31c61f011fe73bab7a2fe0557380398ddf71c9b46b0bb",
-    "network-policy.ts": "e24f81284035834c754d937430df7a37248d23d3f3b68889c4270df32feb56b1",
-    "resolve-bin.ts": "a94a549e4eb47037b91ff5f6fbfd1ed407b0f493d6092a702a237ddcdbe0245b",
-    "safe-path.ts": "72d6fe663f0ba3804b873e4e95e6c7eb03f2b3e920012988715adf9eb55bfe68",
-    "utils.ts": "98a109c07367ec76e0741df4b1205f4152a8165087c94e75672ee0c52a08642f",
-    "videodl-tool.ts": "ed92b4d1460e86de5a3740209a3f9e57547d7e81d5645de616eee0cfbfaa7454",
-    "ytdlp-tool.ts": "43bdc7194c33132923b7ab66500c8b83773b11a783a3c0f67b7e44e3bc5eb995"
+    "index.ts": "b33508d4dad49d62206286e3da853a81b2d6d6d924fe1bf6045403f0bedc7f31",
+    "audio-extract.ts": "862e0f8103d6555f1c2a7f6ba718176a6ebdca52cfd96e299198ee6195643b75",
+    "transcribe.ts": "b92472056470036e140cba4820c2498145beb4552c702baa1bcfecdcc40176dc",
+    "cdp-client.ts": "00b07fb13f716a28b2733df34ee2567aaaf8e1eaf71b3c053147c03bc0c15042",
+    "cdp-scrape-tool.ts": "8468cbbb9b6c2faed49362a2d2e47806fb36200f2c49e5c12512927fadcd87cf",
+    "compressor.ts": "beabc5cc2eb7e011ba2b402229d6e38f84dc932058bbdab94a31b30202ed5f32",
+    "domain-utils.ts": "69b5e710c236def0cdd709c3dd8a7eb3150ffecdcbdebbe7cf67c10a750fc675",
+    "network-policy.ts": "2f4374b4814e499405598567f6ac68102da42e9f87a4f969cb9ccd68dfea55b8",
+    "resolve-bin.ts": "97f2df808e47ea8ccf38028384508e5ad004cea22e451d42c7dd7db71add8cb7",
+    "safe-path.ts": "d3710685884cd5a4e6adf88e6081b240275f3f08e8aad1fcf625ea4c898d9f24",
+    "utils.ts": "808836e22651e2938cd15e95724c856e3419ad37214378037cc9dab1e0d30c2f",
+    "videodl-tool.ts": "971219fc0be1f2f361c2e7c101658d79fb18475ef312b61a1515ffaae0e68561",
+    "ytdlp-tool.ts": "b3703719203ec509e5cc6d6f2c38584ca253020a041ebaabcab826468d03d418"
   }
 }

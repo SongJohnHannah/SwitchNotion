@@ -212,6 +212,19 @@ class CollectionBrowser {
     }
     const source = new URL(url);
     const xPost = /(^|\.)(x|twitter)\.com$/i.test(source.hostname) && /\/(?:status|article)\/\d+(?:\/|$)/.test(source.pathname);
+    const xArticleId = xPost && /^\/(\w+)\/(?:status|article)\/(\d+)\/?$/i.exec(source.pathname);
+    if (xArticleId && !this.getSettings().proxy) {
+      try {
+        const { createPublicFetcher } = require('../web-fetch.cjs');
+        const { parseDocument } = require('../web-parser.cjs');
+        const page = await createPublicFetcher()(url, { signal, timeoutMs: 6000, allowedDomains: ['x.com', 'twitter.com'] });
+        const final = /^\/(\w+)\/(?:status|article)\/(\d+)\/?$/i.exec(new URL(page.url).pathname);
+        if (final && final[1].toLowerCase() === xArticleId[1].toLowerCase() && final[2] === xArticleId[2]) {
+          const doc = await parseDocument(page.body, String(page.headers['content-type'] || ''), { signal, xArticleUrl: page.url });
+          if (doc) return normalizeDocument(doc);
+        }
+      } catch { signal?.throwIfAborted(); }
+    }
     const { m } = await this.ensure(signal), tab = await this.tab(url, signal, { emulateFocus: xPost });
     try {
       progress('正在加载正文和媒体…');
