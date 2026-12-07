@@ -1,0 +1,93 @@
+name: Build desktop release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2022
+            script: package:windows
+          - platform: mac-arm64
+            runner: macos-15
+            script: package:mac
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Check release version
+        run: node -e "if (process.env.GITHUB_REF_NAME !== require('./package.json').version) throw Error('The tag must match package.json version')"
+      - name: Build ZIP and checksum
+        shell: pwsh
+        env:
+          PACKAGE_SCRIPT: ${{ matrix.script }}
+          PACKAGE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          $result = npm run --silent $env:PACKAGE_SCRIPT | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Path release-assets | Out-Null
+          $name = "NotionSwitch-$env:GITHUB_REF_NAME-$env:PACKAGE_PLATFORM.zip"
+          $archive = Join-Path release-assets $name
+          Copy-Item -LiteralPath $result.archive -Destination $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$archive.sha256" -Value "$hash  $name" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: release-assets
+          merge-multiple: true
+      - name: Verify both archives and publish
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          windows="NotionSwitch-$GITHUB_REF_NAME-windows-x64.zip"
+          mac="NotionSwitch-$GITHUB_REF_NAME-mac-arm64.zip"
+          sha256sum --check --strict -- "$windows.sha256" "$mac.sha256"
+          cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
+          ## 下载与启动
+
+          - **Windows x64**：解压后双击 `Switch Notion.exe`。包内附带 Node.js。
+          - **Apple Silicon Mac（M1 及后续芯片）**：解压后打开 `SwitchNotion.app`。首次启动可按提示准备 Node.js。分发包未使用 Apple Developer ID 签名和公证。
+          - 两个平台都需要预先安装兼容的官方 Notion 桌面客户端。每个 ZIP 都提供对应的 SHA-256 校验文件。
+          EOF
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "SwitchNotion $GITHUB_REF_NAME" --generate-notes \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "$windows" "$windows.sha256" "$mac" "$mac.sha256"
