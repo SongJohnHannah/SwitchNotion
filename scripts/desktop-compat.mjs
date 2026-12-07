@@ -19,9 +19,9 @@ export function inspectDesktop(original, policy = platformModule.createDesktopPl
   const entry = [main, main + '.js', main + '/index.js'].find(name => archive.entry(name)?.size && !archive.entry(name).files);
   if (!entry) throw Error('无法识别 Notion 启动入口，保留现有原型。');
   const source = archive.read(entry).toString('utf8');
-  // The adapter prepends its own Electron lifecycle hooks; it does not rewrite
-  // minified main-process logic. These are the API boundaries that it wraps.
-  for (const token of ['"electron"', 'session-created', 'web-contents-created', 'protocol.handle', 'session.fromPartition', 'whenReady', 'notion.com']) {
+  // Electron emits session-created, and only the adapter needs to subscribe.
+  // Check the integration boundaries that are present in Notion's main bundle.
+  for (const token of ['"electron"', 'web-contents-created', 'protocol.handle', 'session.fromPartition', 'whenReady', 'notion.com']) {
     if (!source.includes(token)) throw Error('Notion 所需接入点已变化，保留现有原型。');
   }
   if (!policy.electronPattern.test(pkg.devDependencies?.electron || '')) throw Error('Notion Electron 主版本已变化，保留现有原型。');

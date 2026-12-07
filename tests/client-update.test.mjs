@@ -74,6 +74,16 @@ test('divergent local commits and incomplete remote builds are retained rather t
   const g = fixture(t); g.publish({ missing: 'scripts/start-desktop.mjs' }); await assert.rejects(g.client.prepare(), /必要启动文件/);
   assert.equal(g.git(g.project, ['rev-parse', 'HEAD']), g.before);
 });
+test('a local commit on top of the current remote can be used without a code download', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.project, 'feature.txt'), 'local fix');
+  f.git(f.project, ['commit', '-am', 'local fix']);
+  const head = f.git(f.project, ['rev-parse', 'HEAD']);
+
+  assert.deepEqual(await f.client.prepare(), { before: head, after: head, available: false });
+  assert.equal(f.client.last().status, 'current');
+  assert.equal(f.git(f.project, ['rev-parse', 'HEAD']), head);
+});
 test('changes made after downloading prevent apply and changes made after applying prevent automatic restore', async t => {
   const f = fixture(t); f.publish(); const plan = await f.client.prepare();
   fs.writeFileSync(path.join(f.project, 'feature.txt'), 'editing during download'); await assert.rejects(f.client.apply(plan), /未提交/);

@@ -34,7 +34,7 @@ function windows({ env, home, execFileSync, registry, fs }) {
   };
   return {
     id: 'win32', label: 'Windows', capabilities: { prepareRuntime: true, launchRuntime: true, syncLogin: true },
-    compatibility: { enabled: true, reviewedBuilds, versionPattern: /^7\.\d+\.\d+$/, electronPattern: /^44\./ },
+    compatibility: { enabled: true, reviewedBuilds, versionPattern: /^7\.\d+\.\d+$/, electronPattern: /^(?:44|45)\./ },
     installationLayout: candidate => layout(/\.exe$/i.test(candidate) ? path.dirname(candidate) : candidate),
     runtimeLayout: layout,
     processMatchesExecutable: (pid, executable) => processMatchesExecutable(pid, executable, execFileSync),

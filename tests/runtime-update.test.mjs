@@ -180,11 +180,30 @@ test('an interrupted validation rolls back once and prevents automatic reinstall
   build(f.source, '7.40.21'); prepareRuntime(f);
   const resumed = prepareRuntime(f); assert.equal(resumed.version, '7.40.20'); assert.equal(resumed.updateStatus, 'held');
 });
+
+test('Windows synchronizes Notion 7.46.1 without a session-created listener in its main bundle', t => {
+  const f = fixture(t);
+  build(f.source, '7.41.0');
+  prepareRuntime(f);
+  acceptRuntime(f);
+
+  build(f.source, '7.46.1', main.replace('"session-created",', ''), { devDependencies: { electron: '45.3.1' } });
+  const status = updateStatus(f);
+  assert.equal(status.originalVersion, '7.46.1', status.message);
+  assert.equal(status.prototypeVersion, '7.41.0');
+  assert.equal(status.available, true);
+  assert.equal(prepareRuntime({ ...f, syncOriginal: true }).version, '7.46.1');
+  assert.equal(updateStatus(f).previousVersion, '7.41.0');
+});
+
 test('changed hook boundaries, Electron major versions and path traversal are rejected', () => {
   const make = (metadata, code = main) => asar({ 'package.json': JSON.stringify({ name: 'Notion', productName: 'Notion', version: '7.50.0', main: './.webpack/main', devDependencies: { electron: '44.9.1' }, ...metadata }), '.webpack/main/index.js': code });
-  assert.throws(() => inspectDesktop(make({}, main.replace('protocol.handle', 'different API'))), /接入点/);
-  assert.throws(() => inspectDesktop(make({ devDependencies: { electron: '45.0.0' } })), /Electron/);
-  assert.throws(() => inspectDesktop(make({ main: '../outside.js' })), /启动入口/);
+  const windows = platformModule.createDesktopPlatform({ id: 'win32' }).compatibility;
+  const mac = platformModule.createDesktopPlatform({ id: 'darwin', arch: 'arm64' }).compatibility;
+  assert.throws(() => inspectDesktop(make({}, main.replace('protocol.handle', 'different API')), windows), /接入点/);
+  assert.throws(() => inspectDesktop(make({ devDependencies: { electron: '46.0.0' } }), windows), /Electron/);
+  assert.throws(() => inspectDesktop(make({ devDependencies: { electron: '45.3.1' } }), mac), /Electron/);
+  assert.throws(() => inspectDesktop(make({ main: '../outside.js' }), windows), /启动入口/);
 });
 test('live prototypes and concurrent launchers are never overwritten', t => {
   const f = fixture(t), platform = f.platform;

@@ -57,9 +57,17 @@ class ClientUpdate {
     if (!fetched) throw Error('无法下载 Switch Notion 更新，请检查网络和 GitHub 登录后重试；当前代码未更改。');
     const after = await this.run(['rev-parse', '--verify', 'refs/remotes/origin/main']);
     if (!revision(after)) throw Error('远程代码版本无效，未应用更新。');
-    if (before === after) { this.save('current', 'Switch Notion 已是最新代码。', { before, after }, 100); return { before, after, available: false }; }
-    try { await this.run(['merge-base', '--is-ancestor', before, after]); }
-    catch { throw Error('本地和远程代码已有分歧，无法直接更新；本地提交已保留。'); }
+    let common = before;
+    if (before !== after) {
+      try { common = await this.run(['merge-base', before, after]); }
+      catch { common = null; }
+    }
+    if (common === after) {
+      const plan = { before, after: before, available: false };
+      this.save('current', before === after ? 'Switch Notion 已是最新代码。' : '本地代码已包含远程最新提交。', plan, 100);
+      return plan;
+    }
+    if (common !== before) throw Error('本地和远程代码已有分歧，无法直接更新；本地提交已保留。');
     for (const file of required) {
       try { await this.run(['cat-file', '-e', after + ':' + file]); }
       catch { throw Error('下载的更新缺少必要启动文件，未应用更新。'); }
