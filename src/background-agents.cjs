@@ -20,7 +20,7 @@ class BackgroundAgents {
     Object.assign(this, { root, memory, provider, workspace, extensions, notify, now }); this.file = path.join(root, 'background-agents.local.json'); this.running = new Map(); this.polling = false;
     try { this.data = this.read(); } catch (error) { this.data = { version: 1, jobs: [] }; this.unavailable = error.message; return; }
     let changed = false;
-    for (const job of this.data.jobs) if (['running', 'needs_approval'].includes(job.status)) { job.status = 'interrupted'; job.error = '程序曾在任务执行期间退出，请查看结果后手动继续。'; job.enabled = false; changed = true; }
+    for (const job of this.data.jobs) if (['running', 'needs_approval'].includes(job.status)) { job.status = 'interrupted'; job.error = '程序曾在任务执行期间退出，请查看结果后手动继续。'; job.autoEnabled ??= job.enabled; job.enabled = false; changed = true; }
     if (changed) this.save();
   }
   read() {
@@ -42,23 +42,37 @@ class BackgroundAgents {
   async request(action, input) {
     try {
       if (this.unavailable) throw Error(this.unavailable);
-      const fields = { 'agents.state': ['key'], 'agents.save': ['key', 'id', 'title', 'prompt', 'schedule', 'everyMinutes', 'time', 'timezone', 'pageId', 'enabled'], 'agents.run': ['key', 'id'], 'agents.stop': ['key', 'id'], 'agents.remove': ['key', 'id'] };
+      const fields = { 'agents.state': ['key'], 'agents.save': ['key', 'id', 'title', 'prompt', 'schedule', 'everyMinutes', 'time', 'timezone', 'pageId', 'enabled'], 'agents.configure': ['key', 'id', 'schedule', 'everyMinutes', 'time', 'timezone', 'pageId', 'enabled'], 'agents.run': ['key', 'id'], 'agents.stop': ['key', 'id'], 'agents.remove': ['key', 'id'] };
       if (!Object.hasOwn(fields, action) || !input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !fields[action].includes(k)) || JSON.stringify(input).length > 20000) throw Error('Notion 后台任务参数无效。');
       this.memory.entry(input.key); let job = this.data.jobs.find(item => item.key === input.key && item.id === input.id);
-      if (action === 'agents.save') {
+      if (action === 'agents.save' || action === 'agents.configure') {
         if (input.id && !job || job && this.running.has(job.id)) throw Error('Notion 后台任务不存在或正在运行，请先停止。');
+        const preferencesOnly = action === 'agents.configure', enabledWasSet = Object.hasOwn(input, 'enabled');
+        if (preferencesOnly) {
+          if (!job || !enabledWasSet && input.schedule === undefined) throw Error('Notion 后台任务触发设置无效。');
+          input = { ...job, ...input };
+        }
         if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 80 || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 12000 || typeof input.enabled !== 'boolean' || !['manual', 'interval', 'daily', 'page-change'].includes(input.schedule)) throw Error('Notion 后台任务名称、指令或触发方式无效。');
         if (input.schedule === 'daily' && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time) || typeof input.timezone !== 'string' || input.timezone.length > 80)) throw Error('Notion 后台任务每日时间或时区无效。');
         if (['interval', 'page-change'].includes(input.schedule) && (!Number.isInteger(input.everyMinutes) || input.everyMinutes < 5 || input.everyMinutes > 10080)) throw Error('Notion 后台任务间隔应在 5 分钟到 7 天之间。');
         if (input.pageId && !uuid(input.pageId) || input.schedule === 'page-change' && !uuid(input.pageId)) throw Error('Notion 后台任务需要有效的目标页面 ID。');
-        const next = { key: input.key, id: job?.id || randomUUID(), title: input.title.trim(), prompt: input.prompt.trim(), schedule: input.schedule, everyMinutes: input.everyMinutes || 60, time: input.time || '09:00', timezone: input.timezone || 'Asia/Shanghai', pageId: uuid(input.pageId), enabled: input.enabled, status: 'idle', result: '', error: null };
+        const autoEnabled = input.schedule !== 'manual' && (preferencesOnly && !enabledWasSet ? job.autoEnabled ?? job.enabled : input.enabled);
+        const next = { key: input.key, id: job?.id || randomUUID(), title: input.title.trim(), prompt: input.prompt.trim(), schedule: input.schedule, everyMinutes: input.everyMinutes || 60, time: input.time || '09:00', timezone: input.timezone || 'Asia/Shanghai', pageId: uuid(input.pageId), autoEnabled,
+          enabled: autoEnabled && (!preferencesOnly || enabledWasSet || job.enabled), status: 'idle', result: '', error: null };
         next.nextAt = next.schedule === 'manual' ? null : this.next(next);
-        if (job) Object.assign(job, next, { checkpoint: undefined }); else { if (this.data.jobs.length >= 30) throw Error('Notion 后台任务最多保留 30 个。'); this.data.jobs.push(next); }
-        this.save();
+        const previousJobs = this.data.jobs;
+        if (job) {
+          const updated = preferencesOnly ? { ...job, ...next, status: job.status, result: job.result, error: job.error, checkpoint: next.pageId === job.pageId ? job.checkpoint : undefined } : next;
+          this.data.jobs = previousJobs.map(item => item === job ? updated : item);
+        } else {
+          if (previousJobs.length >= 30) throw Error('Notion 后台任务最多保留 30 个。');
+          this.data.jobs = [...previousJobs, next];
+        }
+        try { this.save(); } catch (error) { this.data.jobs = previousJobs; throw error; }
       } else if (action !== 'agents.state') {
         if (!job) throw Error('Notion 后台任务不属于当前工作区。');
         if (action === 'agents.run') { this.launch(job); }
-        else if (action === 'agents.stop') { job.enabled = false; this.running.get(job.id)?.abort(); this.save(); }
+        else if (action === 'agents.stop') { job.enabled = false; job.autoEnabled = false; this.running.get(job.id)?.abort(); this.save(); }
         else { if (this.running.has(job.id)) throw Error('Notion 后台任务正在运行，请先停止。'); this.data.jobs = this.data.jobs.filter(item => item !== job); this.save(); }
       }
       return { ok: true, result: { jobs: this.list(input.key) } };
@@ -68,7 +82,7 @@ class BackgroundAgents {
     if (this.running.size) throw Error('Notion 后台任务正在执行其他任务，请稍后重试。');
     const controller = new AbortController(); this.running.set(job.id, controller);
     job.status = 'running'; job.startedAt = this.now(); job.error = null; job.result = ''; job.runId = job.checkpoint?.operationScope ? job.runId : randomUUID(); this.save();
-    void this.execute(job, controller).catch(() => { job.status = 'failed'; job.enabled = false; }).finally(() => this.running.delete(job.id));
+    void this.execute(job, controller).catch(() => { job.status = 'failed'; job.autoEnabled ??= job.enabled; job.enabled = false; }).finally(() => this.running.delete(job.id));
   }
   async execute(job, controller) {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20 * 60000)]);
@@ -87,7 +101,7 @@ class BackgroundAgents {
         onStep: step => { if (step.state === 'awaiting_approval') { job.status = 'needs_approval'; this.save(); try { this.notify({ title: job.title, status: 'needs_approval' }); } catch {} } else if (step.state === 'started' && job.status === 'needs_approval') { job.status = 'running'; this.save(); } } });
       job.status = job.checkpoint?.uncertainWrite ? 'needs_review' : 'completed';
     } catch (error) { job.status = controller.signal.aborted ? 'stopped' : 'failed'; job.error = /^Notion |^DeepSeek |^本地 Agent/.test(error.message) ? error.message : '任务未完成，请查看已生成内容和页面结果。'; }
-    finally { job.finishedAt = this.now(); if (job.checkpoint?.uncertainWrite || job.status !== 'completed') job.enabled = false; this.save(); try { this.notify({ title: job.title, status: job.status }); } catch {} }
+    finally { job.finishedAt = this.now(); if (job.checkpoint?.uncertainWrite || job.status !== 'completed') { job.autoEnabled ??= job.enabled; job.enabled = false; } this.save(); try { this.notify({ title: job.title, status: job.status }); } catch {} }
   }
   async tick() {
     if (this.polling || this.running.size) return; this.polling = true;

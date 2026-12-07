@@ -1,11 +1,43 @@
 'use strict';
 const api = window.notionSwitch;
 const $ = id => document.getElementById(id);
-let state, editing, removing, toastTimer, clientUpdatePoll, busy = false, speechRecorder, speechPoll, networkPoll, speechDirty = false, memoryScopes = [], transcriptPending = false, ocrPending = false;
-let thinkingDirty = false;
+let state, editing, removing, toastTimer, clientUpdatePoll, busy = false, speechRecorder, speechPoll, networkPoll, speechState, collectionSettings, memoryScopes = [], transcriptPending = false, ocrPending = false;
+const preferenceSaves = new Map();
 const element = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
-function toast(text) { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4500); }
+function toast(text, kind = 'info') {
+  const notice = $('toast'); notice.textContent = text; notice.dataset.kind = kind; notice.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { notice.hidden = true; }, kind === 'success' ? 2000 : 4500);
+}
 function result(id, text, error = false) { const node = $(id); node.textContent = text; node.classList.toggle('error', error); node.hidden = !text; }
+function savePreference(group, request, { saved, restore, resultId } = {}) {
+  const previous = preferenceSaves.get(group);
+  const task = Promise.resolve(previous).then(async () => {
+    let response;
+    try { response = await request(); } catch { response = { ok: false, error: '设置保存失败，请重试。' }; }
+    const latest = preferenceSaves.get(group) === task;
+    if (response.ok) saved?.(response.result, latest);
+    if (!latest) return;
+    if (!response.ok) restore?.();
+    if (resultId) result(resultId, response.ok ? '' : response.error, !response.ok);
+    toast(response.ok ? response.result?.message || '已保存到本机。' : response.error, response.ok ? 'success' : 'error');
+  });
+  preferenceSaves.set(group, task);
+  const cleanup = () => { if (preferenceSaves.get(group) === task) preferenceSaves.delete(group); };
+  void task.then(cleanup, cleanup);
+  return task;
+}
+async function flushPreferences() {
+  while (preferenceSaves.size) await Promise.allSettled(preferenceSaves.values());
+}
+let closeAfterPreferences = false;
+window.addEventListener('beforeunload', event => {
+  if (!preferenceSaves.size) return;
+  event.preventDefault(); event.returnValue = '';
+  if (!closeAfterPreferences) {
+    closeAfterPreferences = true;
+    void flushPreferences().then(() => { closeAfterPreferences = false; window.close(); });
+  }
+});
 async function operation(container, action) {
   if (busy) return;
   busy = true; const buttons = [...container.querySelectorAll('button')]; buttons.forEach(b => { b.disabled = true; });
@@ -26,9 +58,19 @@ function renderThinking({ thinking, reasoningEffort }) {
   $('deepseek-effort').disabled = !thinking;
 }
 async function refreshThinking() {
-  if (!state || busy || thinkingDirty || $('deepseek-view').hidden) return;
+  if (!state || busy || preferenceSaves.has('deepseek') || $('deepseek-view').hidden) return;
   const response = await api.thinkingState();
-  if (response.ok && !busy && !thinkingDirty) renderThinking(response.result);
+  if (response.ok && !busy && !preferenceSaves.has('deepseek')) { Object.assign(state.deepseek, response.result); renderThinking(state.deepseek); }
+}
+function renderDeepseek() {
+  $('deepseek-model').value = state.deepseek.model;
+  $('multi-agent').checked = state.deepseek.multiAgent;
+  renderThinking(state.deepseek);
+}
+function renderWebSources() {
+  const web = state.webSources || { enabled: false, searchEnabled: false, keyConfigured: false };
+  $('web-sources-enabled').checked = web.enabled; $('web-search-enabled').checked = web.searchEnabled === true;
+  $('web-sources-help').textContent = web.message || (web.keyConfigured ? '已检测到 DeepSeek 密钥，可以开启联网搜索。' : '尚未配置 DeepSeek 密钥；搜索不可用，读取公开网址不受影响。');
 }
 function renderNetworkStatus(accelerator) {
   const network = accelerator.runtime || { state: 'stopped' };
@@ -42,19 +84,17 @@ function renderNetworkStatus(accelerator) {
   $('refresh-accelerator').dataset.unavailable = $('refresh-accelerator').disabled ? 'true' : 'false';
 }
 async function refreshNetworkStatus() {
-  if (!state || busy || $('login-view').hidden) return;
+  if (!state || busy || preferenceSaves.has('network') || $('login-view').hidden) return;
   const response = await api.state();
-  if (response.ok && !busy && !$('login-view').hidden) {
+  if (response.ok && !busy && !preferenceSaves.has('network') && !$('login-view').hidden) {
     state.accelerator = response.result.accelerator;
     renderNetworkStatus(state.accelerator);
   }
 }
 function render() {
   const accelerator = state.accelerator || { smartDirect: false, runtime: { state: 'stopped' } };
-  $('notion-smart-direct').checked = accelerator.smartDirect === true;
+  if (!preferenceSaves.has('network')) $('notion-smart-direct').checked = accelerator.smartDirect === true;
   $('notion-smart-direct').disabled = accelerator.supported === false;
-  $('save-accelerator').disabled = accelerator.supported === false;
-  $('save-accelerator').dataset.unavailable = accelerator.supported === false ? 'true' : 'false';
   renderNetworkStatus(accelerator);
   $('workspace-count').textContent = state.workspaces.length; $('nav-count').textContent = state.workspaces.length;
   const list = $('workspace-list'); list.replaceChildren();
@@ -77,33 +117,39 @@ function render() {
     info.append(memories);
     card.append(icon, info, actions); list.append(card);
   }
-  const model = $('deepseek-model'); model.replaceChildren(); for (const item of state.deepseek.models) { const option = element('option', '', item.name); option.value = item.id; model.append(option); } model.value = state.deepseek.model;
+  const model = $('deepseek-model');
+  if (!model.options.length) for (const item of state.deepseek.models) { const option = element('option', '', item.name); option.value = item.id; model.append(option); }
   $('deepseek-status').textContent = state.deepseek.keyConfigured ? '已配置' : '尚未配置'; $('deepseek-status').classList.toggle('connected', state.deepseek.keyConfigured);
   $('deepseek-key').placeholder = state.deepseek.keyConfigured ? '已保存，留空保留现有 API Key' : '粘贴 DeepSeek API Key';
   $('deepseek-key-help').textContent = state.deepseek.keyConfigured ? '已保存的密钥不会回显。需要更换时，在这里粘贴新密钥。' : '密钥仅保存在本机。';
-  if (!thinkingDirty) renderThinking(state.deepseek);
-  $('multi-agent').checked = state.deepseek.multiAgent;
-  const web = state.webSources || { enabled: false, searchEnabled: false, keyConfigured: false };
-  $('web-sources-enabled').checked = web.enabled; $('web-search-enabled').checked = web.searchEnabled === true;
-  $('web-sources-help').textContent = web.message || (web.keyConfigured ? '已检测到 DeepSeek 密钥，可以开启联网搜索。' : '尚未配置 DeepSeek 密钥；搜索不可用，读取公开网址不受影响。');
+  if (!preferenceSaves.has('deepseek')) renderDeepseek();
+  if (!preferenceSaves.has('web')) renderWebSources();
 }
 function clearKey(id) { $(id).value = ''; $(id).type = 'password'; const button = document.querySelector('[data-toggle="' + id + '"]'); if (button) button.textContent = '显示'; }
 async function showMemory(container, key, saved) {
   const response = saved ? { ok: true, result: saved } : await api.memoryGet({ key });
   container.replaceChildren();
   if (!response.ok) { container.append(element('p', 'inline-result error', response.error)); return; }
-  const row = response.result;
+  let row = response.result;
+  const group = 'memory:' + key, renderFlags = [];
+  const syncFlags = () => renderFlags.forEach(render => render());
+  const saveFlag = (method, values) => savePreference(group, () => api[method]({ key, revision: row.revision, ...values }), {
+    saved: (settings, latest) => { row = settings; if (latest) syncFlags(); }, restore: syncFlags
+  });
   const perform = async (method, values) => operation(container, async () => {
+    await preferenceSaves.get(group);
     const response = await api[method]({ key, revision: row.revision, ...values });
-    if (response.ok) { await showMemory(container, key, response.result); toast('已保存，后续 AI 请求使用最新设置。'); }
+    if (response.ok) { toast('已保存，后续 AI 请求使用最新设置。', 'success'); await showMemory(container, key, response.result); }
     else toast(response.error);
   });
   container.append(element('p', 'field-help', '记忆只用于这个工作区，保存在本机；启用后必要内容会交给已配置的 DeepSeek。'));
   const enabled = element('input'); enabled.type = 'checkbox'; enabled.checked = row.enabled;
+  enabled.addEventListener('change', () => saveFlag('memoryConfigure', { enabled: enabled.checked }));
+  renderFlags.push(() => { enabled.checked = row.enabled; });
   const toggle = element('label', 'check-label'); toggle.append(enabled, document.createTextNode('启用本工作区记忆与技能')); container.append(toggle);
   const instructions = element('textarea', 'memory-editor'); instructions.value = row.instructions; instructions.maxLength = 16000; instructions.rows = 4; instructions.setAttribute('aria-label', '本工作区个人指令'); instructions.placeholder = '本工作区的个人指令，例如：使用中文，报告先列结论。'; container.append(instructions);
   const button = (text, fn) => { const node = element('button', 'button secondary', text); node.type = 'button'; node.addEventListener('click', fn); return node; };
-  container.append(button('保存开关与指令', () => perform('memoryConfigure', { enabled: enabled.checked, instructions: instructions.value })));
+  container.append(button('保存个人指令', () => perform('memoryConfigure', { instructions: instructions.value })));
   container.append(element('h3', '', '工作区记忆'));
   for (const item of row.memories) {
     const entry = element('div', 'memory-entry'), editor = element('textarea', 'memory-editor'); editor.value = item.content; editor.maxLength = 4000; editor.rows = 2; editor.setAttribute('aria-label', '编辑记忆');
@@ -121,6 +167,14 @@ async function showMemory(container, key, saved) {
     const body = element('textarea', 'memory-editor'); body.placeholder = '技能的具体方法、规则和输出格式'; body.value = item?.content || ''; body.rows = 4; body.maxLength = 12000; body.setAttribute('aria-label', '技能正文');
     const automatic = element('input'); automatic.type = 'checkbox'; automatic.checked = item?.automatic === true; const autoLabel = element('label', 'check-label'); autoLabel.append(automatic, document.createTextNode('按任务相关性自动使用；关闭后用 /技能名 调用'));
     const active = element('input'); active.type = 'checkbox'; active.checked = item?.enabled !== false; const activeLabel = element('label', 'check-label'); activeLabel.append(active, document.createTextNode('启用技能'));
+    if (item) {
+      automatic.addEventListener('change', () => saveFlag('skillConfigure', { id: item.id, automatic: automatic.checked }));
+      active.addEventListener('change', () => saveFlag('skillConfigure', { id: item.id, enabled: active.checked }));
+      renderFlags.push(() => {
+        const current = row.skills.find(skill => skill.id === item.id);
+        if (current) { automatic.checked = current.automatic; active.checked = current.enabled; }
+      });
+    }
     entry.append(name, description, body, autoLabel, activeLabel, button(item ? '保存技能' : '新增技能', () => perform('skillSave', { ...(item ? { id: item.id } : {}), name: name.value, description: description.value, content: body.value, automatic: automatic.checked, enabled: active.checked })));
     if (item) entry.append(button('删除技能', () => perform('skillRemove', { id: item.id }))); return entry;
   };
@@ -153,9 +207,15 @@ async function showChatTransfer(container, key) {
 async function showBackground(container, key) {
   while (container.childNodes.length > 1) container.lastChild.remove();
   const r = await api.backgroundState({ key }); if (!r.ok) { container.append(element('p', 'inline-result error', r.error)); return; }
-  container.append(element('p', 'field-help', '任务在 NotionSwitch 运行期间按时执行；退出程序后暂停。失败或执行中退出会停用自动运行，防止重复修改。结果在这里查看，完成或失败会发系统通知。'));
+  container.append(element('p', 'field-help', '任务在 NotionSwitch 运行期间按时执行。失败或执行中退出会暂停自动运行，触发设置仍保存在本机。完成或失败会发系统通知。'));
   const statuses = { idle: '待执行', running: '执行中', needs_approval: '等待确认修改', interrupted: '程序退出中断', completed: '完成', stopped: '已停止', failed: '失败', needs_review: '需要核对写入结果' };
-  const button = (parent, label, method, values) => { const node = element('button', 'button secondary', label); node.type = 'button'; node.addEventListener('click', () => operation(parent, async () => { const response = await api[method]({ key, ...values() }); if (response.ok) await showBackground(container, key); else toast(response.error); })); parent.append(node); };
+  const button = (parent, label, method, values) => { const node = element('button', 'button secondary', label); node.type = 'button'; node.addEventListener('click', () => operation(parent, async () => {
+    const input = values();
+    if (input.id) await preferenceSaves.get('agent:' + input.id);
+    const response = await api[method]({ key, ...input });
+    if (response.ok) { if (method !== 'backgroundRun') toast('已保存到本机。', 'success'); await showBackground(container, key); }
+    else toast(response.error);
+  })); parent.append(node); };
   const refresh = element('button', 'button secondary', '刷新执行结果'); refresh.type = 'button'; refresh.addEventListener('click', () => operation(container, () => showBackground(container, key))); container.append(refresh);
   const form = job => {
     const body = element('div', 'memory-entry'), input = (placeholder, value = '') => { const node = element('input'); node.placeholder = placeholder; node.value = value; node.setAttribute('aria-label', placeholder); body.append(node); return node; };
@@ -165,8 +225,23 @@ async function showBackground(container, key) {
     for (const [value, label] of [['manual', '仅手动运行'], ['interval', '按间隔执行'], ['daily', '每天定时执行'], ['page-change', '页面内容变化后执行']]) { const option = element('option', '', label); option.value = value; schedule.append(option); } schedule.value = job?.schedule || 'manual'; body.append(schedule);
     const interval = input('间隔分钟（至少 5）', String(job?.everyMinutes || 60)); interval.type = 'number'; interval.min = '5'; interval.max = '10080';
     const time = input('每天执行时间', job?.time || '09:00'); time.type = 'time'; const zone = input('时区', job?.timezone || 'Asia/Shanghai'), page = input('目标 Notion 页面 ID（页面变化触发时必填）', job?.pageId || '');
-    const enabled = input(''); enabled.type = 'checkbox'; enabled.checked = job?.enabled === true; const label = element('label', 'check-label'); label.append(enabled, document.createTextNode('启用自动触发')); body.append(label);
+    const enabled = input(''); enabled.type = 'checkbox'; enabled.checked = (job?.autoEnabled ?? job?.enabled) === true; const label = element('label', 'check-label'); label.append(enabled, document.createTextNode('启用自动触发')); body.append(label);
     const visibility = () => { interval.hidden = !['interval', 'page-change'].includes(schedule.value); time.hidden = zone.hidden = schedule.value !== 'daily'; label.hidden = schedule.value === 'manual'; }; schedule.addEventListener('change', visibility); visibility();
+    if (job) {
+      let current = job;
+      const paused = element('p', 'field-help', '自动触发已暂停。确认任务结果后，可重新开启。'); body.append(paused);
+      const renderFlags = () => { schedule.value = current.schedule; enabled.checked = (current.autoEnabled ?? current.enabled) === true; paused.hidden = !(enabled.checked && !current.enabled); visibility(); };
+      const configure = values => savePreference('agent:' + job.id, () => api.backgroundConfigure({ key, id: job.id, ...values }), {
+        saved: ({ jobs }, latest) => { current = jobs.find(item => item.id === job.id); if (latest) renderFlags(); }, restore: renderFlags
+      });
+      schedule.addEventListener('change', () => {
+        const selected = schedule.value;
+        return configure({ schedule: selected, ...(selected === 'daily' ? { time: time.value, timezone: zone.value } : {}),
+          ...(['interval', 'page-change'].includes(selected) ? { everyMinutes: Number(interval.value) } : {}), ...(selected === 'page-change' ? { pageId: page.value.trim() } : {}) });
+      });
+      enabled.addEventListener('change', () => configure({ enabled: enabled.checked }));
+      renderFlags();
+    }
     button(body, job ? '保存任务' : '新增任务', 'backgroundSave', () => ({ ...(job ? { id: job.id } : {}), title: title.value, prompt: prompt.value, schedule: schedule.value, everyMinutes: Number(interval.value), time: time.value, timezone: zone.value, pageId: page.value.trim(), enabled: enabled.checked && schedule.value !== 'manual' }));
     if (job) { button(body, '立即运行', 'backgroundRun', () => ({ id: job.id })); button(body, '停止并停用', 'backgroundStop', () => ({ id: job.id })); button(body, '删除任务', 'backgroundRemove', () => ({ id: job.id })); if (job.error) body.append(element('p', 'inline-result error', job.error)); if (job.result) body.append(element('pre', 'inline-result', job.result)); }
     return body;
@@ -177,11 +252,19 @@ async function showMcp(container, key) {
   const response = await api.mcpState({ key });
   while (container.childNodes.length > 1) container.lastChild.remove();
   if (!response.ok) { container.append(element('p', 'inline-result error', response.error)); return; }
-  const browser = element('input'); browser.type = 'checkbox'; browser.checked = response.result.browserEnabled; const browserLabel = element('label', 'check-label'); browserLabel.append(browser, document.createTextNode('启用本工作区 AI 网页操作（独立窗口）')); container.append(browserLabel);
-  browser.addEventListener('change', () => operation(container, async () => { const response = await api.browserConfigure({ key, enabled: browser.checked }); if (!response.ok) toast(response.error); await showMcp(container, key); }));
+  let settings = response.result;
+  const group = 'mcp:' + key, renderFlags = [];
+  const syncFlags = () => renderFlags.forEach(render => render());
+  const configure = (method, values) => savePreference(group, () => api[method]({ key, ...values }), {
+    saved: (value, latest) => { settings = value; if (latest) syncFlags(); }, restore: syncFlags
+  });
+  const browser = element('input'); browser.type = 'checkbox'; browser.checked = settings.browserEnabled; const browserLabel = element('label', 'check-label'); browserLabel.append(browser, document.createTextNode('启用本工作区 AI 网页操作（独立窗口）')); container.append(browserLabel);
+  browser.addEventListener('change', () => configure('browserConfigure', { enabled: browser.checked }));
+  renderFlags.push(() => { browser.checked = settings.browserEnabled; });
   const approval = element('select'); approval.setAttribute('aria-label', 'Notion 页面修改审批');
   for (const [value, label] of [['tables', '当前工作区普通表格自动允许，其余每轮确认'], ['task', '页面修改：每轮任务按工作区确认'], ['each', '页面修改：每项操作分别确认']]) { const option = element('option', '', label); option.value = value; approval.append(option); } approval.value = response.result.approval; container.append(approval);
-  approval.addEventListener('change', () => operation(container, async () => { const response = await api.approvalConfigure({ key, mode: approval.value }); if (!response.ok) toast(response.error); await showMcp(container, key); }));
+  approval.addEventListener('change', () => configure('approvalConfigure', { mode: approval.value }));
+  renderFlags.push(() => { approval.value = settings.approval; });
   container.append(element('p', 'field-help', '服务只用于本工作区。每次执行 MCP 工具会弹出确认框；密钥保存在本机，不发送给模型。'));
   const form = item => {
     const body = element('div', 'memory-entry'), field = (label, value = '', type = 'text') => { const node = element('input'); node.type = type; node.value = value; node.placeholder = label; node.setAttribute('aria-label', label); body.append(node); return node; };
@@ -191,12 +274,16 @@ async function showMcp(container, key) {
     const forget = field(''); forget.type = 'checkbox'; const forgetLabel = element('label', 'check-label'); forgetLabel.append(forget, document.createTextNode('清除服务凭据（含 OAuth 登录）')); body.append(forgetLabel);
     const command = field('本机命令或可执行文件路径', item?.command), args = field('参数 JSON 数组，例如 ["/路径/server.js"]', JSON.stringify(item?.args || []));
     const enabled = field(''); enabled.type = 'checkbox'; enabled.checked = item?.enabled !== false; const enabledLabel = element('label', 'check-label'); enabledLabel.append(enabled, document.createTextNode('启用此服务')); body.append(enabledLabel);
+    if (item) {
+      enabled.addEventListener('change', () => configure('mcpConfigure', { id: item.id, enabled: enabled.checked }));
+      renderFlags.push(() => { enabled.checked = settings.servers.find(server => server.id === item.id)?.enabled === true; });
+    }
     const visibility = () => { url.hidden = token.hidden = forgetLabel.hidden = transport.value === 'stdio'; command.hidden = args.hidden = transport.value !== 'stdio'; }; transport.addEventListener('change', visibility); visibility();
-    const action = (label, callback) => { const node = element('button', 'button secondary', label); node.type = 'button'; node.addEventListener('click', () => operation(body, callback)); body.append(node); };
+    const action = (label, callback) => { const node = element('button', 'button secondary', label); node.type = 'button'; node.addEventListener('click', () => operation(body, async () => { await preferenceSaves.get(group); return callback(); })); body.append(node); };
     action(item ? '保存服务' : '添加服务', async () => {
       let argumentsList; try { argumentsList = JSON.parse(args.value); } catch { toast('命令参数需要填写 JSON 字符串数组。'); return; }
       const response = await api.mcpSave({ key, ...(item ? { id: item.id } : {}), name: name.value, transport: transport.value, enabled: enabled.checked, ...(transport.value !== 'stdio' ? { url: url.value, token: token.value, forgetToken: forget.checked } : { command: command.value, args: argumentsList }) });
-      if (response.ok) { await showMcp(container, key); toast('MCP 已保存。'); } else toast(response.error);
+      if (response.ok) { toast('MCP 已保存。', 'success'); await showMcp(container, key); } else toast(response.error);
     });
     if (item) {
       action('检测连接', async () => { const response = await api.mcpTest({ key, id: item.id }); toast(response.ok ? response.result.message : response.error); });
@@ -256,7 +343,7 @@ $('workspace-dialog').addEventListener('close', () => clearKey('workspace-key'))
 $('workspace-form').addEventListener('submit', event => { event.preventDefault(); operation($('workspace-form'), async () => {
   result('workspace-result', '正在识别并保存工作区…'); const r = await api.saveWorkspace(workspaceInput());
   if (!r.ok) { result('workspace-result', r.error, true); return; }
-  clearKey('workspace-key'); $('workspace-dialog').close(); editing = null; await load(); toast(r.result.message);
+  clearKey('workspace-key'); $('workspace-dialog').close(); editing = null; toast(r.result.message, 'success'); await load();
 }); });
 $('test-workspace').addEventListener('click', () => operation($('workspace-form'), async () => {
   result('workspace-result', '正在检测连接…'); const input = workspaceInput(); delete input.name;
@@ -264,37 +351,58 @@ $('test-workspace').addEventListener('click', () => operation($('workspace-form'
 }));
 $('cancel-remove').addEventListener('click', () => $('remove-dialog').close());
 $('remove-dialog').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
-$('confirm-remove').addEventListener('click', () => operation($('remove-dialog'), async () => { const r = await api.removeWorkspace({ id: removing.id }); if (r.ok) { $('remove-dialog').close(); removing = null; await load(); } toast(r.ok ? r.result.message : r.error); }));
+$('confirm-remove').addEventListener('click', () => operation($('remove-dialog'), async () => { const r = await api.removeWorkspace({ id: removing.id }); if (r.ok) { $('remove-dialog').close(); removing = null; toast(r.result.message, 'success'); await load(); } else toast(r.error, 'error'); }));
 $('test-deepseek').addEventListener('click', () => operation($('deepseek-form'), async () => { result('provider-result', '正在检测 DeepSeek…'); const r = await api.testDeepseek({ apiKey: $('deepseek-key').value }); result('provider-result', r.ok ? r.result.message : r.error, !r.ok); }));
 window.addEventListener('focus', () => { void refreshThinking(); });
-$('deepseek-thinking').addEventListener('change', () => { thinkingDirty = true; $('deepseek-effort').disabled = !$('deepseek-thinking').checked; });
-$('deepseek-effort').addEventListener('change', () => { thinkingDirty = true; });
+for (const [id, field] of Object.entries({ 'deepseek-model': 'model', 'deepseek-thinking': 'thinking', 'deepseek-effort': 'reasoningEffort', 'multi-agent': 'multiAgent' })) {
+  $(id).addEventListener('change', ({ currentTarget: control }) => {
+    if (field === 'thinking') $('deepseek-effort').disabled = !control.checked;
+    const value = control.type === 'checkbox' ? (control.checked ? 'enabled' : 'disabled') : control.value;
+    return savePreference('deepseek', () => api.saveDeepseekPreferences({ [field]: value }), {
+      saved: (settings, latest) => { if (state) { Object.assign(state.deepseek, settings); if (latest) renderDeepseek(); } },
+      restore: () => { if (state) renderDeepseek(); }, resultId: 'provider-result'
+    });
+  });
+}
 $('test-web-sources').addEventListener('click', () => operation($('web-sources-form'), async () => {
   result('web-sources-result', '正在用固定检测词检查 DeepSeek 搜索连接…'); const response = await api.testWebSources({});
   result('web-sources-result', response.ok ? response.result.message : response.error, !response.ok);
 }));
-$('web-sources-form').addEventListener('submit', event => { event.preventDefault(); operation($('web-sources-form'), async () => {
-  const response = await api.saveWebSources({ enabled: $('web-sources-enabled').checked ? 'enabled' : 'disabled', searchEnabled: $('web-search-enabled').checked ? 'enabled' : 'disabled' });
-  result('web-sources-result', response.ok ? response.result.message : response.error, !response.ok);
-  if (response.ok) { await load(); toast(response.result.message); }
-}); });
+for (const [id, field] of [['web-sources-enabled', 'enabled'], ['web-search-enabled', 'searchEnabled']]) {
+  $(id).addEventListener('change', ({ currentTarget: control }) => {
+    const value = control.checked ? 'enabled' : 'disabled';
+    return savePreference('web', () => api.saveWebSources({ [field]: value }), {
+      saved: ({ message, ...settings }, latest) => { if (state) { state.webSources = settings; if (latest) renderWebSources(); } },
+      restore: () => { if (state) renderWebSources(); }, resultId: 'web-sources-result'
+    });
+  });
+}
 async function checkCollection() {
   const response = await api.collectionState();
+  if (preferenceSaves.has('collection')) return;
   if (!response.ok) { result('collection-result', response.error, true); return; }
-  const settings = response.result.settings;
+  collectionSettings = response.result.settings; renderCollection(collectionSettings);
+}
+function renderCollection(settings) {
   $('collection-transcribe').checked = settings.transcribe; $('collection-vision').checked = settings.vision && settings.visionEngine !== 'local';
   $('collection-vision-local').checked = settings.vision && settings.visionEngine === 'local';
   $('collection-compress').checked = settings.compress; $('collection-local').checked = settings.keepLocal; $('collection-quality').value = settings.quality;
   $('collection-destination').textContent = settings.destination ? '默认保存到：' + settings.destination.workspaceName + ' / ' + settings.destination.label : '尚未设置默认位置，请在收集窗口中搜索并选择。';
 }
 $('open-collection').addEventListener('click', async () => { const response = await api.openCollection(); if (!response.ok) toast(response.error); });
-for (const [id, other] of [['collection-vision', 'collection-vision-local'], ['collection-vision-local', 'collection-vision']]) $(id).addEventListener('change', () => { if ($(id).checked) $(other).checked = false; });
-$('collection-form').addEventListener('submit', event => { event.preventDefault(); operation($('collection-form'), async () => {
-  const response = await api.saveCollection({ transcribe: $('collection-transcribe').checked, vision: $('collection-vision').checked || $('collection-vision-local').checked,
-    visionEngine: $('collection-vision-local').checked ? 'local' : 'deepseek', compress: $('collection-compress').checked,
-    keepLocal: $('collection-local').checked, quality: $('collection-quality').value });
-  result('collection-result', response.ok ? response.result.message : response.error, !response.ok);
-}); });
+const collectionSave = input => savePreference('collection', () => api.saveCollection(input), {
+  saved: ({ settings }, latest) => { collectionSettings = settings; if (latest) renderCollection(settings); },
+  restore: () => { if (collectionSettings) renderCollection(collectionSettings); }, resultId: 'collection-result'
+});
+for (const [id, field] of Object.entries({ 'collection-transcribe': 'transcribe', 'collection-compress': 'compress', 'collection-local': 'keepLocal', 'collection-quality': 'quality' })) {
+  $(id).addEventListener('change', ({ currentTarget: control }) => collectionSave({ [field]: control.type === 'checkbox' ? control.checked : control.value }));
+}
+for (const [id, other, engine] of [['collection-vision', 'collection-vision-local', 'deepseek'], ['collection-vision-local', 'collection-vision', 'local']]) {
+  $(id).addEventListener('change', ({ currentTarget: control }) => {
+    if (control.checked) $(other).checked = false;
+    return collectionSave({ vision: control.checked, visionEngine: engine });
+  });
+}
 async function checkLogin() {
   const r = await api.loginStatus();
   if (!r.ok) { result('login-result', r.error, true); return; }
@@ -324,11 +432,16 @@ async function checkLogin() {
   result('login-result', r.result.lastSync?.message || '检查仅确认本机登录信息是否存在；是否仍有效，以 Notion 窗口为准。', !!r.result.lastSync && r.result.lastSync.status !== 'applied');
 }
 $('check-login').addEventListener('click', () => operation($('login-card'), checkLogin));
-$('save-accelerator').addEventListener('click', () => operation($('login-card'), async () => {
-  const response = await api.saveAccelerator({ smartDirect: $('notion-smart-direct').checked ? 'enabled' : 'disabled' });
-  result('accelerator-result', response.ok ? response.result.message : response.error, !response.ok);
-  if (response.ok) await load();
-}));
+$('notion-smart-direct').addEventListener('change', ({ currentTarget: control }) => {
+  const smartDirect = control.checked ? 'enabled' : 'disabled';
+  return savePreference('network', () => api.saveAccelerator({ smartDirect }), {
+    saved: (settings, latest) => {
+      if (state) Object.assign(state.accelerator, settings);
+      if (latest) { control.checked = settings.smartDirect; if (state) renderNetworkStatus(state.accelerator); }
+    },
+    restore: () => { if (state) control.checked = state.accelerator.smartDirect === true; }, resultId: 'accelerator-result'
+  });
+});
 $('refresh-accelerator').addEventListener('click', () => operation($('login-card'), async () => {
   const response = await api.refreshAccelerator(); result('accelerator-result', response.ok ? response.result.message : response.error, !response.ok);
   if (response.ok) setTimeout(() => void refreshNetworkStatus(), 4000);
@@ -338,18 +451,19 @@ $('sync-login').addEventListener('click', () => $('login-dialog').showModal());
 $('cancel-login').addEventListener('click', () => { if (!busy) $('login-dialog').close(); });
 $('login-dialog').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 $('confirm-login').addEventListener('click', () => operation($('login-dialog'), async () => {
+  await flushPreferences();
   result('login-result', '正在准备本机登录同步…'); const r = await api.syncLogin(); $('login-dialog').close();
   result('login-result', r.ok ? r.result.message : r.error, !r.ok); if (r.ok) toast('登录信息已准备好，NotionSwitch 即将自动重启。');
 }));
 $('deepseek-form').addEventListener('submit', event => {
   event.preventDefault();
   operation($('deepseek-form'), async () => {
-    result('provider-result', '正在检测并保存…');
-    const thinking = thinkingDirty ? { thinking: $('deepseek-thinking').checked ? 'enabled' : 'disabled', reasoningEffort: $('deepseek-effort').value } : {};
-    const r = await api.saveDeepseek({ apiKey: $('deepseek-key').value, model: $('deepseek-model').value,
-      multiAgent: $('multi-agent').checked ? 'enabled' : 'disabled', ...thinking });
+    const apiKey = $('deepseek-key').value;
+    await preferenceSaves.get('deepseek');
+    result('provider-result', '正在检测并保存 API Key…');
+    const r = await api.saveDeepseek({ apiKey, model: $('deepseek-model').value });
     result('provider-result', r.ok ? r.result.message : r.error, !r.ok);
-    if (r.ok) { thinkingDirty = false; clearKey('deepseek-key'); await load(); toast(r.result.message); }
+    if (r.ok) { clearKey('deepseek-key'); toast(r.result.message, 'success'); await load(); }
   });
 });
 async function checkUpdates() {
@@ -357,9 +471,9 @@ async function checkUpdates() {
   const r = await api.updateStatus(); if (!r.ok) { result('updates-result', r.error, true); return; }
   const info = r.result; $('updates-title').textContent = info.available ? '检测到原版 Notion 更新' : '原版 Notion 客户端';
   const client = info.client;
-  $('client-code-version').textContent = client?.revision ? '当前代码版本 ' + client.revision + (client.needsRestart ? ' · 有本地更新待接入' : '') : '当前安装的代码版本暂不可用';
+  $('client-code-version').textContent = client?.revision ? (client.installation || '当前代码版本') + ' ' + client.revision + (client.needsRestart ? ' · 有本地更新待接入' : '') : '当前安装的代码版本暂不可用';
   $('client-code-help').textContent = (client?.message || '点击更新会下载最新代码并运行测试，完成后自动重启。') +
-    (client?.supported ? ' 测试期间会占用几分钟，请先确认页面编辑已同步，并结束录音或 AI 任务。' : '');
+    (client?.supported ? ' 更新前请确认页面编辑已同步，并结束录音或 AI 任务。' : '');
   const lastUpdate = client?.last, updatePercent = Number(lastUpdate?.progress);
   const updateActive = ['checking', 'downloaded', 'applying', 'testing'].includes(lastUpdate?.status);
   $('client-update-progress').hidden = !updateActive;
@@ -377,22 +491,33 @@ async function checkUpdates() {
   result('updates-result', info.lastResult || '', ['blocked', 'held'].includes(info.lastStatus));
 }
 $('update-switch-notion').addEventListener('click', () => operation($('client-updates-card'), async () => {
+  await flushPreferences();
   const button = $('update-switch-notion'); button.textContent = '正在更新…';
-  result('client-updates-result', '正在检查并下载最新代码，请稍候…');
+  result('client-updates-result', '正在检查是否有可用更新，请稍候…');
   try { const r = await api.updateSwitchNotion(); result('client-updates-result', r.ok ? r.result.message : r.error, !r.ok); }
   finally { button.textContent = '更新 Switch Notion'; }
 }));
 $('check-updates').addEventListener('click', () => operation($('updates-card'), checkUpdates));
-$('apply-update').addEventListener('click', () => operation($('updates-card'), async () => { const r = await api.updateNotion(); result('updates-result', r.ok ? r.result.message : r.error, !r.ok); }));
-$('rollback-update').addEventListener('click', () => operation($('updates-card'), async () => { const r = await api.rollbackNotion(); result('updates-result', r.ok ? r.result.message : r.error, !r.ok); }));
+$('apply-update').addEventListener('click', () => operation($('updates-card'), async () => { await flushPreferences(); const r = await api.updateNotion(); result('updates-result', r.ok ? r.result.message : r.error, !r.ok); }));
+$('rollback-update').addEventListener('click', () => operation($('updates-card'), async () => { await flushPreferences(); const r = await api.rollbackNotion(); result('updates-result', r.ok ? r.result.message : r.error, !r.ok); }));
 async function checkSpeech() {
   if (ocrPending && api.ocrState) void checkOcr();
   if (transcriptPending && api.transcriptState) void checkTranscript();
-  const response = await api.speechStatus(); if (!response.ok) { result('speech-result', response.error, true); return; }
-  const s = response.result;
+  const response = await api.speechStatus(); if (preferenceSaves.has('speech')) return;
+  if (!response.ok) { result('speech-result', response.error, true); return; }
+  speechState = response.result; renderSpeech(speechState);
+}
+function renderSpeech(s) {
   const presentation = window.speechPresentation(s), modelSelect = $('speech-model'), choices = JSON.stringify(presentation.models);
-  $('speech-backend').textContent = presentation.backend;
-  $('speech-status').textContent = presentation.badge;
+  const cloud = s.meetingTranscriber === 'deepseek';
+  const transcriberSelect = $('meeting-transcriber');
+  transcriberSelect.value = cloud ? 'deepseek' : 'local';
+  transcriberSelect.disabled = s.meetingRecording || s.recording;
+  $('speech-backend').textContent = cloud ? 'DeepSeek ASR · 联网识别' : presentation.backend;
+  $('speech-status').textContent = cloud ? (s.deepseekAsrKeyConfigured ? '已配置 API Key' : '尚未配置 API Key') : presentation.badge;
+  $('speech-deepseek-key-state').textContent = s.deepseekAsrKeyConfigured ? '复用配置中心已保存的 DeepSeek API Key。' : '请先保存 DeepSeek API Key，再开始会议录音。';
+  $('speech-deepseek-panel').hidden = !cloud;
+  for (const id of ['speech-local-panel', 'speech-local-test', 'prepare-speech', 'test-speech', 'release-speech']) $(id).hidden = cloud;
   if (modelSelect.dataset.choices !== choices) {
     const selected = modelSelect.value;
     modelSelect.replaceChildren(...presentation.models.map(model => { const option = document.createElement('option'); option.value = model.id; option.textContent = model.name; return option; }));
@@ -402,14 +527,15 @@ async function checkSpeech() {
   modelSelect.disabled = presentation.modelLocked || !s.supported || s.preparing || s.recording;
   $('speech-model-help').textContent = presentation.modelHelp;
   if (presentation.modelLocked) modelSelect.value = presentation.model;
-  if (!speechDirty) { $('speech-enabled').checked = s.enabled; modelSelect.value = presentation.model; $('speech-summary').checked = s.autoSummary !== false; $('speech-input-mode').value = ['microphone', 'system', 'meeting'].includes(s.inputMode) ? s.inputMode : 'meeting'; $('speech-attach-audio').checked = s.autoAttachAudio !== false; }
+  $('speech-enabled').checked = s.enabled; modelSelect.value = presentation.model; $('speech-summary').checked = s.autoSummary !== false;
+  $('speech-input-mode').value = s.inputMode || 'meeting'; $('speech-attach-audio').checked = s.autoAttachAudio !== false;
   const imports = s.audioImports;
   $('speech-audio-state').textContent = imports ? (imports.capturing ? '正在为会议保留待保存的音频。' : imports.active ? '正在后台保存会议音频，不影响录音收尾。' : '会议音频已保存 ' + imports.saved + ' 场 · 待处理 ' + imports.pending + ' 场') + (imports.lastError ? ' ' + imports.lastError : '') : '';
   $('retry-meeting-audio').hidden = !imports?.failed;
   const progress = s.progress, bar = $('speech-progress');
   bar.hidden = !(s.preparing && progress?.total && Number.isFinite(progress.received));
   if (!bar.hidden) bar.value = Math.min(100, progress.received / progress.total * 100);
-  if (s.preparing && progress?.message) {
+  if (!cloud && s.preparing && progress?.message) {
     const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(2) + ' GB' : (bytes / 1e6).toFixed(1) + ' MB';
     const amount = progress.total ? ` ${Math.floor(bar.value)}% · ${size(progress.received)} / ${size(progress.total)}` : '';
     const speed = Number.isFinite(progress.bytesPerSecond) ? ` · ${size(Date.now() - progress.updatedAt > 3000 ? 0 : progress.bytesPerSecond)}/s` : '';
@@ -417,10 +543,19 @@ async function checkSpeech() {
   }
   $('speech-description').textContent = presentation.description;
   $('prepare-speech').textContent = presentation.modelLocked ? '检测内置算子' : '检测并准备';
-  $('speech-native-state').textContent = s.nativeMeetingAdapter ? '保存后重新打开 Notion 页面生效。' : '离线引擎可独立测试；原生速记接入尚未启用。';
-  $('speech-enabled').disabled = !s.nativeMeetingAdapter; $('save-speech').disabled = !s.nativeMeetingAdapter;
-  $('save-speech').dataset.unavailable = String(!s.nativeMeetingAdapter);
+  $('speech-native-state').textContent = s.nativeMeetingAdapter ? '修改后请刷新 Notion 会议页面。' : '原生会议接入尚未就绪。';
+  const settingsUnavailable = !s.nativeMeetingAdapter || s.meetingRecording || s.recording;
+  for (const id of ['speech-enabled', 'speech-input-mode', 'speech-summary', 'speech-attach-audio']) $(id).disabled = settingsUnavailable;
 }
+const speechSave = request => savePreference('speech', request, {
+  saved: (settings, latest) => { speechState = settings; if (latest) renderSpeech(settings); },
+  restore: () => { if (speechState) renderSpeech(speechState); }, resultId: 'speech-result'
+});
+$('meeting-transcriber').addEventListener('change', ({ currentTarget: control }) => {
+  const transcriber = control.value;
+  return speechSave(() => api.selectMeetingTranscriber(transcriber));
+});
+$('speech-configure-key').addEventListener('click', () => document.querySelector('[data-view="deepseek"]').click());
 $('prepare-speech').addEventListener('click', () => operation($('speech-card'), async () => {
   result('speech-result', '正在检测当前语音算子与录音运行环境…');
   const r = await api.prepareSpeech(); result('speech-result', r.ok ? r.result.message : r.error, !r.ok); if (r.ok) await checkSpeech();
@@ -440,8 +575,12 @@ speechRecorder = new window.SpeechRecorder(api, value => {
 $('test-speech').addEventListener('click', () => { if (speechRecorder.state === 'recording') speechRecorder.stop(); else if (speechRecorder.state === 'idle' && !busy) void speechRecorder.start(); });
 window.addEventListener('pagehide', () => { clearInterval(speechPoll); clearInterval(networkPoll); speechRecorder.clearPlayback(); void speechRecorder.cancel(); });
 $('release-speech').addEventListener('click', () => operation($('speech-card'), async () => { const r = await api.releaseSpeech(); result('speech-result', r.ok ? r.result.message : r.error, !r.ok); await checkSpeech(); }));
-for (const id of ['speech-model', 'speech-enabled', 'speech-summary', 'speech-input-mode', 'speech-attach-audio']) $(id).addEventListener('change', () => { speechDirty = true; });
-$('save-speech').addEventListener('click', () => operation($('speech-card'), async () => { const r = await api.saveSpeech({ enabled: $('speech-enabled').checked, model: $('speech-model').value, autoSummary: $('speech-summary').checked, autoAttachAudio: $('speech-attach-audio').checked, inputMode: $('speech-input-mode').value }); result('speech-result', r.ok ? r.result.message : r.error, !r.ok); if (r.ok) speechDirty = false; await checkSpeech(); }));
+for (const [id, field] of Object.entries({ 'speech-model': 'model', 'speech-enabled': 'enabled', 'speech-summary': 'autoSummary', 'speech-input-mode': 'inputMode', 'speech-attach-audio': 'autoAttachAudio' })) {
+  $(id).addEventListener('change', ({ currentTarget: control }) => {
+    const value = control.type === 'checkbox' ? control.checked : control.value;
+    return speechSave(() => api.saveSpeech({ [field]: value }));
+  });
+}
 $('retry-meeting-audio').addEventListener('click', () => operation($('speech-card'), async () => { result('speech-result', '正在重试保存会议录音…'); const r = await api.retryMeetingAudio(); result('speech-result', r.ok ? r.result.message : r.error, !r.ok); await checkSpeech(); }));
 async function checkTranscript(response) {
   const r = response || await api.transcriptState(); if (!r.ok) { toast(r.error); return; }

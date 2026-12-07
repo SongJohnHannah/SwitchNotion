@@ -67,10 +67,10 @@ class WebSources {
     catch (error) { return { enabled: false, searchEnabled: false, keyConfigured: false, available: false, message: error.message }; }
   }
   save(input) {
-    if (!object(input) || Object.keys(input).some(key => !['enabled', 'searchEnabled'].includes(key)) ||
-      !['enabled', 'disabled'].includes(input.enabled) || input.searchEnabled !== undefined && !['enabled', 'disabled'].includes(input.searchEnabled)) fail('设置参数无效。');
+    if (!object(input) || !Object.keys(input).length || Object.entries(input).some(([key, value]) =>
+      !['enabled', 'searchEnabled'].includes(key) || !['enabled', 'disabled'].includes(value))) fail('设置参数无效。');
     const before = this.settings();
-    const value = { version: 1, enabled: input.enabled === 'enabled', searchEnabled: input.searchEnabled === undefined ? before.searchEnabled : input.searchEnabled === 'enabled' };
+    const value = { version: 1, enabled: input.enabled === undefined ? before.enabled : input.enabled === 'enabled', searchEnabled: input.searchEnabled === undefined ? before.searchEnabled : input.searchEnabled === 'enabled' };
     const temporary = this.file + '.' + randomUUID() + '.tmp'; fs.mkdirSync(this.root, { recursive: true });
     fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flush: true });
     for (let attempt = 0; ; attempt++) {

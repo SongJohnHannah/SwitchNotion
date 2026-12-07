@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 
 const fileName = 'notion-accelerator.local.json';
 // 只让真正由 Notion 网页边缘提供服务的域名直连；实时同步（msgstore/realtime）、
@@ -39,7 +40,11 @@ function save(root, value = {}) {
     smartDirect: value.smartDirect === undefined ? previous.smartDirect : value.smartDirect === true,
     bestIp: value.bestIp === undefined ? previous.bestIp : ipv4(value.bestIp),
     checkedAt: value.checkedAt === undefined ? previous.checkedAt : timestamp(value.checkedAt) };
-  fs.writeFileSync(path.join(root, fileName), JSON.stringify(settings, null, 2) + '\n', { mode: 0o600, flush: true });
+  const file = path.join(root, fileName), temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(settings, null, 2) + '\n', { flag: 'wx', mode: 0o600, flush: true });
+    fs.renameSync(temporary, file);
+  } finally { fs.rmSync(temporary, { force: true }); }
   return settings;
 }
 

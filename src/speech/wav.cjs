@@ -39,4 +39,19 @@ function validatePcm(pcm, maximumSeconds = 60) {
   if (!Buffer.isBuffer(pcm) || !pcm.length || pcm.length % 4 || pcm.length > rate * 4 * maximumSeconds) throw Error(`音频须为 16kHz、单声道 Float32 LE PCM，单段不超过 ${maximumSeconds} 秒。`);
   for (let at = 0; at < pcm.length; at += 4) { const v = pcm.readFloatLE(at); if (!Number.isFinite(v) || Math.abs(v) > 1.01) throw Error('音频采样格式无效。'); }
 }
-module.exports = { decodeWav, validatePcm, sampleRate: rate };
+function encodePcm16Wav(pcm, maximumSeconds) {
+  validatePcm(pcm, maximumSeconds);
+  const size = pcm.length / 2, wav = Buffer.alloc(44 + size);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(size, 40);
+  for (let at = 0; at < pcm.length; at += 4) {
+    const sample = Math.max(-1, Math.min(1, pcm.readFloatLE(at)));
+    wav.writeInt16LE(Math.round(sample * (sample < 0 ? 32768 : 32767)), 44 + at / 2);
+  }
+  return wav;
+}
+module.exports = { decodeWav, validatePcm, encodePcm16Wav, sampleRate: rate };

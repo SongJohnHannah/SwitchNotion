@@ -36,7 +36,7 @@ function setupSettings({ root, platform = createDesktopPlatform(), isBusy = () =
     finally { constructingSettings = false; }
   } });
   const isTaskBusy = isBusy;
-  isBusy = () => isTaskBusy() || collection.service.active > 0 || mediaTranscripts.pending > 0 || mediaTranscripts.ocr.pending > 0 || mediaTranscripts.ocr.preparing || speech.preparing || speech.provider.status().busy || speech.provider.leases > 0;
+  isBusy = () => isTaskBusy() || collection.service.active > 0 || mediaTranscripts.pending > 0 || mediaTranscripts.ocr.pending > 0 || mediaTranscripts.ocr.preparing || speech.preparing || speech.provider.status().busy || speech.provider.leases > 0 || speech.native?.activeRecordings > 0;
   app.on('will-quit', () => speech.close());
   const login = new LoginService({ root, platform, isBusy, onRestart: () => setTimeout(() => app.quit(), 300), getTargetLoginStatus: async () => {
     await app.whenReady();
@@ -91,7 +91,8 @@ function setupSettings({ root, platform = createDesktopPlatform(), isBusy = () =
     if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== url) return { ok: false, error: '此操作只能从 NotionSwitch 配置窗口执行。' };
     if (typeof action === 'string' && action.startsWith('update.')) return updates.request(action, input);
     if (typeof action === 'string' && action.startsWith('speech.')) {
-      if (mediaTranscripts.pending && ['speech.save', 'speech.prepare', 'speech.probe', 'speech.release', 'speech.record.start'].includes(action)) return { ok: false, error: '文件逐字稿正在处理，请停止或完成后再调整、检测或测试语音。' };
+      const changesEngine = action === 'speech.save' && (input?.model !== undefined || input?.enabled === true);
+      if (mediaTranscripts.pending && (changesEngine || ['speech.prepare', 'speech.probe', 'speech.release', 'speech.record.start'].includes(action))) return { ok: false, error: '文件逐字稿正在处理，请停止或完成后再调整、检测或测试语音。' };
       return speech.request(action, input);
     }
     if (typeof action === 'string' && action.startsWith('collection.')) {

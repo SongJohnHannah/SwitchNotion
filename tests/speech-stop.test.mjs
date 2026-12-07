@@ -148,6 +148,17 @@ test('Notion 7.41.0 connection keeps native behavior and registers its reviewed 
 
 const recording7410b = notional('89269-9bcd893cc39ed546.js');
 
+test('the reviewed Notion writer can break Chinese transcript paragraphs at full-width sentence boundaries', recording7410 ? {} : { skip: 'Official recorder fixture unavailable' }, () => {
+  const adapted = compatibility.adaptClient(recording7410, '89269-150edb97f2301594.js', { localSpeechEnabled: true });
+  const boundary = adapted.match(/let ([\w$]+)=(\/\(\[。！？\][^;]+\/u);/);
+  const tokenizer = adapted.match(/text:(function\(e\)\{let t=e\.split\([\w$]+\);.{1,220}?return t\.filter\(function\(e\)\{return void 0!==e&&""!==e\}\)\})\(/);
+  assert.ok(boundary);
+  assert.ok(tokenizer);
+  const split = vm.runInNewContext(`const ${boundary[1]}=${boundary[2]}; (${tokenizer[1]})`);
+  assert.deepEqual(Array.from(split('他说：“可以。”接着问：为什么？Will it take 3.5 minutes? .NET 示例。')),
+    ['他说：“可以。”', '接着问：为什么？', 'Will it take 3.5 minutes?', '.NET 示例。']);
+});
+
 test('Notion 7.41.0 alternate recorder minifier rename is accepted', recording7410b ? {} : { skip: 'Alternate 7.41.0 recording asset unavailable' }, () => {
   const asset = '89269-9bcd893cc39ed546.js', adapted = compatibility.adaptClient(recording7410b, asset, { localSpeechEnabled: true });
   assert.match(adapted, /transcriptionDrainEnabled:!0/);

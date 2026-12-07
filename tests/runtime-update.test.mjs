@@ -10,6 +10,7 @@ import { sha256, readArchive } from '../scripts/asar.mjs';
 import { launchLock } from '../scripts/launch-lock.mjs';
 import { waitForRuntime } from '../scripts/runtime-health.mjs';
 import platformModule from '../src/platform/index.cjs';
+import { SpeechSettings } from '../src/speech/settings.cjs';
 
 // Synthetic ASARs exercise the real archive parser and staging/swap behavior.
 // No Electron or Notion process is started by these tests.
@@ -35,8 +36,10 @@ function fixture(t) {
   fs.mkdirSync(root); fs.mkdirSync(path.join(sourceProject, 'src'), { recursive: true }); fs.writeFileSync(path.join(sourceProject, 'src/desktop-hook.cjs'), '// fixture hook');
   return { root, source, sourceProject, platform: platformModule.createDesktopPlatform({ id: 'win32', arch: 'x64' }) };
 }
-test('compatible future patch versions stage automatically, preserve user data, validate and support rollback without an update loop', t => {
+test('compatible future patch versions stage automatically, preserve user data, validate and support rollback without an update loop', async t => {
   const f = fixture(t), original = build(f.source, '7.40.20');
+  const speech = () => new SpeechSettings({ root: f.root, provider: { status: () => ({}) } });
+  assert.equal((await speech().request('speech.transcriber.select', { transcriber: 'deepseek' })).ok, true);
   for (const file of ['profile/Local State', 'deepseek-api-key.txt', 'conversations.local.json']) { fs.mkdirSync(path.dirname(path.join(f.root, file)), { recursive: true }); fs.writeFileSync(path.join(f.root, file), 'untouched fixture data'); }
   const first = prepareRuntime(f); assert.equal(first.compatibility, 'structural'); assert.equal(first.pendingValidation, true);
   assert.ok(readArchive(fs.readFileSync(path.join(f.root, 'runtime/resources/app.asar'))).read('.webpack/main/index.js').toString().startsWith('require(require('));
@@ -44,8 +47,10 @@ test('compatible future patch versions stage automatically, preserve user data, 
   acceptRuntime(f); assert.equal(prepareRuntime(f).updateStatus, 'current');
   build(f.source, '7.40.21', main + '\n// unrelated Notion update');
   assert.equal(updateStatus(f).available, true); assert.equal(prepareRuntime(f).version, '7.40.21'); acceptRuntime(f);
+  assert.equal(speech().status().meetingTranscriber, 'deepseek');
   assert.equal(updateStatus(f).previousVersion, '7.40.20');
   rollbackRuntime(f); assert.equal(prepareRuntime(f).updateStatus, 'held');
+  assert.equal(speech().status().meetingTranscriber, 'deepseek');
   assert.equal(updateStatus(f).prototypeVersion, '7.40.20'); assert.equal(prepareRuntime({ ...f, syncOriginal: true }).version, '7.40.21');
   for (const file of ['profile/Local State', 'deepseek-api-key.txt', 'conversations.local.json']) assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), 'untouched fixture data');
 });

@@ -3,20 +3,30 @@ const { uuid } = require('./native-context.cjs');
 const { PcmSegmenter } = require('./speech/segmentation.cjs');
 const FRAME_LIMIT = 16000 * 4 * 2;
 const QUEUE_LIMIT = 16000 * 4 * 600;
+const PARAGRAPH_TARGET = 320;
 const describe = error => String(error?.message || error).replace(/\s+/g, ' ').slice(0, 300);
+const chinesePunctuation = { ',': '，', ';': '；', ':': '：', '!': '！', '?': '？' };
+function formatTranscript(text) {
+  return text.trim()
+    .replace(/[ \t\u3000]+/g, ' ')
+    .replace(/(?<=[a-z]) *(['’]) *(s|re|ve|ll|d|m|t)\b/gi, '$1$2')
+    .replace(/(?<=\p{Script=Han}) ?([,;:!?])(?= ?(?:\p{Script=Han}|$))/gu, (_, mark) => chinesePunctuation[mark])
+    .replace(/(?<=\p{Script=Han}) ?\.(?= \p{Script=Han}|$)/gu, '。')
+    .replace(/ ?([，。！？；：、]) ?/g, '$1');
+}
 class MeetingAudioSession {
-  constructor({ root, provider, emit, inputMode = 'meeting', authorize = async () => {}, recordingFactory, onActivity = () => {}, onTranscript = () => {}, log = () => {}, retryDelayMs = 800, crashRetryDelayMs = 10000 }) {
+  constructor({ root, provider, emit, transcriber = 'local', inputMode = 'meeting', authorize = async () => {}, recordingFactory, onActivity = () => {}, onTranscript = () => {}, log = () => {}, retryDelayMs = 800, crashRetryDelayMs = 10000 }) {
     if (!['microphone', 'system', 'meeting'].includes(inputMode)) throw Error('录音来源设置无效。');
-    this.inputMode = inputMode;
+    this.inputMode = inputMode; this.cloud = transcriber === 'deepseek';
     this.root = root; this.provider = provider; this.emit = emit; this.authorize = authorize; this.recordingFactory = recordingFactory; this.onActivity = onActivity; this.onTranscript = onTranscript;
     this.log = log; this.retryDelayMs = retryDelayMs; this.crashRetryDelayMs = crashRetryDelayMs;
-    this.id = randomUUID(); this.context = null; this.sources = new Map(); this.seen = new Map(); this.jobs = Promise.resolve(); this.queuedBytes = 0; this.closed = false; this.failure = null; this.abort = new AbortController(); this.drained = false;
+    this.id = randomUUID(); this.context = null; this.sources = new Map(); this.seen = new Map(); this.jobs = new Map(); this.queuedBytes = 0; this.closed = false; this.failure = null; this.abort = new AbortController(); this.drained = false;
   }
   settings() {
     const status = this.provider.status?.() || {};
-    this.emit({ type: 'audio_writer_settings', settings: { max_block_char_size: 1800,
+    this.emit({ type: 'audio_writer_settings', settings: { max_block_char_size: PARAGRAPH_TARGET,
       transcription_model: 'no_diarization', supports_transcription_drain: true, supports_speaker_revisions: false,
-      transcription_model_detail: `NotionSwitch / ${status.provider || 'local'} ${status.model || ''} ${status.device || ''} · offline` } });
+      transcription_model_detail: this.cloud ? 'NotionSwitch / DeepSeek ASR · cloud' : `NotionSwitch / ${status.provider || 'local'} ${status.model || ''} ${status.device || ''} · offline` } });
   }
   async handle(input) {
     if (!input || typeof input !== 'object' || typeof input.requestId !== 'string' || input.requestId.length > 100 || !/^\/api\/v1\/[a-zA-Z]+$/.test(input.type || '')) throw Error('音频请求格式无效。');
@@ -63,7 +73,12 @@ class MeetingAudioSession {
       // extend capture or the native transcript drain deadline.
       void this.recording?.finish()?.catch(() => {});
       for (const [source, state] of this.sources) state.segmenter.flush(pcm => this.enqueue(source, state, pcm));
-      await this.jobs; this.drained = true; this.onActivity(false); if (this.failure) throw this.failure;
+      // The reviewed Notion client gives the transcript drain 12 seconds.
+      // Surface cloud failures before the client can discard the final segment.
+      const deadline = this.cloud && setTimeout(() => this.abort.abort(Error('DeepSeek ASR 在会议收尾时未及时返回。')), 10000);
+      try { await Promise.all(this.jobs.values()); }
+      finally { if (deadline) clearTimeout(deadline); }
+      this.drained = true; this.onActivity(false); if (this.failure) throw this.failure;
       return {};
     }
     throw Error('尚未支持此音频操作。');
@@ -74,7 +89,9 @@ class MeetingAudioSession {
     this.queuedBytes += pcm.length; const id = randomUUID();
     const frame = (status, text = '') => ({ type: 'transcription', audioSessionId, segmentId: id, isAudioSessionComplete: status !== 'pending', isSegmentComplete: status !== 'pending', audioSource: source, segmentSortkey: start * 1000, hasUnreliableTranscriptTiming: true, serverSentAtMs: Date.now(), transcription: { id, status, audioDuration: duration, ...(status === 'complete' ? { text, audioStartMs: start * 1000, audioEndMs: (start + duration) * 1000 } : {}) } });
     this.emit(frame('pending'));
-    this.jobs = this.jobs.then(async () => {
+    // Cloud requests can overlap across sources while each source stays ordered.
+    const queue = this.cloud ? source : 'local';
+    const job = (this.jobs.get(queue) || Promise.resolve()).then(async () => {
       if (this.closed || this.failure) return;
       // Notion's preferred dictation language can default to English even
       // when the speaker is Chinese. Native meeting input is always bilingual.
@@ -87,17 +104,25 @@ class MeetingAudioSession {
         try { result = await run(); lastError = null; break; }
         catch (error) {
           lastError = error;
-          this.log({ type: 'offline-transcription-retry', attempt: attempt + 1, device: this.provider.status?.().device, reason: describe(error) });
-          if (this.closed) return;
+          if (this.closed || this.failure) return;
+          if (this.cloud && !error.retryable) break;
+          this.log({ type: this.cloud ? 'deepseek-transcription-retry' : 'offline-transcription-retry', attempt: attempt + 1, device: this.provider.status?.().device, reason: describe(error) });
           if (attempt === 0) await new Promise(resolve => setTimeout(resolve, /进程已退出/.test(describe(error)) ? this.crashRetryDelayMs : this.retryDelayMs));
         }
       }
       if (lastError) throw lastError;
-      if (this.closed) return;
-      const text = result.text; state.context = typeof result.context === 'string' ? result.context.slice(-120) : '';
-      if (text.trim()) this.onTranscript({ ...this.context, id, text, source, start, duration });
-      this.emit(frame(text.trim() ? 'complete' : 'ignore', text));
-    }).catch(error => { this.failure = Error('本机语音转写失败，请停止录音后在配置中检测引擎。'); this.log({ type: 'offline-transcription-failed', reason: describe(error) }); this.onActivity(false); this.emit({ type: 'openai_error', message: this.failure.message }); }).finally(() => { this.queuedBytes -= pcm.length; });
+      if (this.closed || this.failure) return;
+      const text = formatTranscript(result.text);
+      state.context = typeof result.context === 'string' ? result.context.slice(-120) : '';
+      if (text) this.onTranscript({ ...this.context, id, text, source, start, duration });
+      this.emit(frame(text ? 'complete' : 'ignore', text));
+    }).catch(error => {
+      if (this.closed || this.failure) return;
+      this.failure = Error(this.cloud ? `会议转写失败。${describe(error)}` : '本机语音转写失败，请停止录音后在配置中检测引擎。');
+      this.log({ type: this.cloud ? 'deepseek-transcription-failed' : 'offline-transcription-failed', reason: describe(error) });
+      this.abort.abort(); this.onActivity(false); this.emit({ type: 'openai_error', message: this.failure.message });
+    }).finally(() => { this.queuedBytes -= pcm.length; });
+    this.jobs.set(queue, job);
   }
   close() { this.closed = true; this.abort.abort(); this.recording?.abort(); this.sources.clear(); this.onActivity(false); }
 }

@@ -7,6 +7,9 @@ const require = createRequire(import.meta.url);
 const { SettingsService } = require('../src/settings-service.cjs');
 const { NotionRouter, registryName } = require('../src/notion-routing.cjs');
 const { ProviderRouter } = require('../src/provider.cjs');
+const { SpeechSettings } = require('../src/speech/settings.cjs');
+const { AiExtensions } = require('../src/ai-extensions.cjs');
+const { BackgroundAgents } = require('../src/background-agents.cjs');
 const W1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', W2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const json = value => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
 function fixture(t, extra = {}) {
@@ -29,6 +32,65 @@ function fixture(t, extra = {}) {
   return { root, fetchImpl, calls, service: new SettingsService({ root, fetchImpl, intervalMs: 0 }) };
 }
 const result = response => { assert.equal(response.ok, true, response.error); return response.result; };
+
+test('preferences persist each manual change without requiring a key check, and reopening reads the last selections', async t => {
+  const f = fixture(t);
+  const requests = [
+    ['deepseek.preferences.save', { model: 'deepseek-v4-pro' }],
+    ['deepseek.preferences.save', { thinking: 'enabled', reasoningEffort: 'max' }],
+    ['deepseek.preferences.save', { multiAgent: 'disabled' }],
+    ['web.save', { searchEnabled: 'enabled' }],
+    ['deepseek.preferences.save', { thinking: 'disabled' }],
+    ['web.save', { enabled: 'enabled' }],
+    ['web.save', { enabled: 'disabled' }]
+  ];
+  const writes = await Promise.all(requests.map(([action, input]) => f.service.request(action, input)));
+  writes.forEach(result);
+  assert.equal(f.calls.length, 0);
+  const reopened = new SettingsService({ root: f.root, fetchImpl: f.fetchImpl, intervalMs: 0 });
+  const { deepseek, webSources } = result(await reopened.request('state'));
+  assert.deepEqual([deepseek.model, deepseek.thinking, deepseek.reasoningEffort, deepseek.multiAgent], ['deepseek-v4-pro', false, 'max', false]);
+  assert.deepEqual([webSources.enabled, webSources.searchEnabled], [false, true]);
+  assert.equal(new ProviderRouter({ root: f.root }).status().mode, 'mock');
+  result(await reopened.request('deepseek.save', { model: deepseek.model, apiKey: 'fixture-deepseek' }));
+  assert.equal(result(await reopened.request('state')).deepseek.multiAgent, false);
+});
+
+test('independent meeting and workspace switches retain saved choices across a fresh instance', async t => {
+  const { root, service } = fixture(t);
+  const provider = { status: () => ({ model: 'medium' }), probe: () => assert.fail('Changing unrelated speech settings must not prepare the model') };
+  const speech = new SpeechSettings({ root, provider });
+  result(await speech.request('speech.transcriber.select', { transcriber: 'deepseek' }));
+  for (const patch of [{ enabled: true }, { inputMode: 'system' }, { autoSummary: false }, { autoAttachAudio: false }]) {
+    result(await speech.request('speech.save', patch));
+  }
+  const reopenedSpeech = new SpeechSettings({ root, provider }).status();
+  assert.deepEqual([reopenedSpeech.enabled, reopenedSpeech.inputMode, reopenedSpeech.autoSummary, reopenedSpeech.autoAttachAudio], [true, 'system', false, false]);
+  assert.equal(reopenedSpeech.meetingTranscriber, 'deepseek');
+  const key = service.memory.observe({ userId: W1, spaceId: W2 });
+  let row = service.memory.state(key);
+  row = result(await service.request('memory.configure', { key, revision: row.revision, instructions: '保留我的指令' }));
+  row = result(await service.request('skill.save', { key, revision: row.revision, name: '测试', description: '一句描述', content: '技能正文' }));
+  row = result(await service.request('skill.configure', { key, revision: row.revision, id: row.skills[0].id, automatic: true }));
+  result(await service.request('memory.configure', { key, revision: row.revision, enabled: false }));
+  const freshMemory = new SettingsService({ root }).memory.state(key);
+  assert.deepEqual([freshMemory.enabled, freshMemory.instructions, freshMemory.skills[0].automatic, freshMemory.skills[0].content], [false, '保留我的指令', true, '技能正文']);
+
+  const extensions = new AiExtensions({ root, memory: service.memory });
+  result(await extensions.request('browser.configure', { key, enabled: true }));
+  result(await extensions.request('approval.configure', { key, mode: 'each' }));
+  const connection = result(await extensions.request('mcp.save', { key, name: '测试连接', url: 'https://example.com/mcp', transport: 'http', enabled: true, token: 'fixture-token' })).servers[0];
+  result(await extensions.request('mcp.configure', { key, id: connection.id, enabled: false }));
+  const freshMcp = new AiExtensions({ root, memory: service.memory }).state(key);
+  assert.deepEqual([freshMcp.browserEnabled, freshMcp.approval, freshMcp.servers[0].enabled, freshMcp.servers[0].keyConfigured], [true, 'each', false, true]);
+
+  const agents = new BackgroundAgents({ root, memory: service.memory });
+  const { jobs: [job] } = result(await agents.request('agents.save', { key, title: '测试任务', prompt: '测试指令', schedule: 'manual', enabled: false }));
+  result(await agents.request('agents.configure', { key, id: job.id, schedule: 'interval', everyMinutes: 25 }));
+  result(await agents.request('agents.configure', { key, id: job.id, enabled: true }));
+  const [freshJob] = new BackgroundAgents({ root, memory: service.memory }).list(key);
+  assert.deepEqual([freshJob.schedule, freshJob.everyMinutes, freshJob.enabled, freshJob.prompt], ['interval', 25, true, '测试指令']);
+});
 
 test('GUI adds named workspaces using only a key, persists automatic identity and returns no secrets or advanced options', async t => {
   const f = fixture(t);

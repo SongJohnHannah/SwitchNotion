@@ -189,7 +189,13 @@ Windows 也可双击 `NotionSwitch 更新.exe` 同步本机官方客户端。要
 
 本机聊天记录默认不自动同步到其他设备；显式导入、导出或共享按各自功能处理。原生 AI 对话使用配置的 DeepSeek，联网搜索复用同一份密钥。
 
-配置的“离线语音”提供直接麦克风录音测试。Windows 固定项目内 Large-v3 Turbo / Native30 CUDA FP16 算子，缺资源时提示显式准备；Mac 保留 Medium / Turbo 选择、自动准备和 CPU INT8 路线。本轮没有新增 Mac 硬件推理或真人录音验收。原生录音按片段离线识别，保留尾段；停止后可把转录与手写笔记交给 DeepSeek 生成原生“摘要”并读回核验，原文保留，也可关闭自动摘要。`npm run package:speech` 导出兼容语音模块，不包含大模型、运行环境或用户资料。详见 [跨平台接口](docs/SPEECH-INTERFACE.md)、[原生速记](docs/OFFLINE-SPEECH.md) 和 [摘要接口](docs/MEETING-SUMMARY-INTERFACE.md)。
+在 **配置中心 → 语音与识别 → 会议转写方式** 中选择识别引擎。默认使用本地离线转写，也可切换到 DeepSeek 语音识别。Windows 本地转写使用项目内的 Large-v3 Turbo / Native30 CUDA FP16 算子，Mac 保留 Medium 和 Turbo 两种 CPU INT8 模型。配置中心提供本地麦克风录音测试。
+
+DeepSeek 语音识别复用已保存的 DeepSeek API Key，录音时分段上传，停止后处理最后一段。麦克风和系统声音分别计入音频时长，整段静音会跳过上传。一小时录音流程通过了模拟测试，真实接口使用短合成音频完成联调。新生成的会议逐字稿按中英文句末标点分段，并整理常见的标点和缩写空格。会议摘要是独立选项，启用后会把文字和手写笔记发送给 DeepSeek 生成原生摘要。详见 [DeepSeek 语音识别文档](https://api-docs.deepseek.com/zh-cn/guides/asr/) 和 [会议摘要接口](docs/MEETING-SUMMARY-INTERFACE.md)。
+
+配置中心的开关、复选框和下拉设置在手动更改后自动写入本机，保存成功提示会在两秒后消失。重开应用或升级后，会读取上次保存的选择。需要恢复默认时，可在完整卸载时一并清除本机配置。
+
+`npm run package:speech` 导出兼容语音模块。大模型和运行环境需按平台说明准备。详见 [跨平台语音接口](docs/SPEECH-INTERFACE.md) 和 [本地原生速记](docs/OFFLINE-SPEECH.md)。
 
 ## 许可证
 

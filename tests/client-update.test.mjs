@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import clientModule from '../src/client-update.cjs';
+import { SpeechSettings } from '../src/speech/settings.cjs';
 import { applyClientUpdate } from '../scripts/client-update-helper.mjs';
 const { ClientUpdate, approvedRemote } = clientModule;
 function fixture(t) {
@@ -16,7 +16,9 @@ function fixture(t) {
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
   // These repositories model HTTPS and SSH explicitly. A user's insteadOf
   // rules must not rewrite the fixture remote and bypass the fallback case.
-  Object.assign(env, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' });
+  const emptyConfig = path.join(dir, 'gitconfig');
+  fs.writeFileSync(emptyConfig, '');
+  Object.assign(env, { GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1' });
   const git = (cwd, args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git(seed, ['init', '--initial-branch=main']);
   const identity = cwd => { git(cwd, ['config', 'user.name', 'Fixture']); git(cwd, ['config', 'user.email', 'fixture@example.invalid']); };
@@ -38,12 +40,15 @@ function fixture(t) {
 }
 test('client update downloads the pinned repository then fast-forwards clean code without touching private state', async t => {
   const f = fixture(t), after = f.publish(); fs.writeFileSync(path.join(f.root, 'private.local.json'), 'keep local state');
+  const speech = () => new SpeechSettings({ root: f.root, provider: { status: () => ({}) } });
+  assert.equal((await speech().request('speech.transcriber.select', { transcriber: 'deepseek' })).ok, true);
   assert.equal((await f.client.status()).revision, f.before.slice(0, 7));
   const plan = await f.client.prepare(); assert.deepEqual(plan, { before: f.before, after, available: true });
   assert.equal(fs.readFileSync(path.join(f.project, 'feature.txt'), 'utf8'), 'old code', 'Downloading cannot modify a running application');
   await f.client.apply(plan); assert.equal(f.git(f.project, ['rev-parse', 'HEAD']), after);
   assert.equal(fs.readFileSync(path.join(f.project, 'feature.txt'), 'utf8'), 'new code');
   assert.equal(fs.readFileSync(path.join(f.root, 'private.local.json'), 'utf8'), 'keep local state');
+  assert.equal(speech().status().meetingTranscriber, 'deepseek');
   assert.equal((await f.client.prepare()).available, false);
 });
 test('uncommitted files and unapproved repositories block code updates before any download', async t => {

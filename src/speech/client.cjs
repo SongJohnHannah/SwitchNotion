@@ -57,6 +57,15 @@ function replaceOnce(source, target, replacement) {
   if (source.split(target).length !== 2) throw Error('Unsupported native recording lifecycle');
   return source.replace(target, replacement);
 }
+function adaptTranscriptParagraphs(source) {
+  const boundary = String.raw`/([\?\!\.])\s/`, attachesPunctuation = '[".","?","!"].includes(i)';
+  if (!source.includes('maxLength:this.maxBlockCharSize') || source.split(boundary).length !== 2 ||
+      source.split(attachesPunctuation).length !== 2) return source;
+  // The native paragraph writer already keeps the separator on its sentence.
+  // Chinese sentences may end without a space and can include closing quotes.
+  return source.replace(boundary, () => String.raw`/([。！？]+[”’」』）】]*|[.?!]+["'’”)\]]*(?=\s|\p{Script=Han}))\s*/u`)
+    .replace(attachesPunctuation, String.raw`/^(?:[。！？]+[”’」』）】]*|[.?!]+["'’”)\]]*)$/u.test(i)`);
+}
 function adaptRecordingClient(source, asset, { inputMode = 'meeting', gateModuleId = 218744, transportModuleId = 241978 } = {}) {
   if (!['microphone', 'system', 'meeting'].includes(inputMode)) throw Error('Invalid local recording input mode');
   if (asset.startsWith('17048-')) {
@@ -74,6 +83,6 @@ function adaptRecordingClient(source, asset, { inputMode = 'meeting', gateModule
   if (stores.length !== 1) throw Error('Unsupported native recording store');
   const entry = 'static stopDictation(e){';
   const wrapper = entry + 'return (' + stopWithAudioFlush.toString() + ')(this,e,{state:' + stores[0][1] + '().Ay,transport:i(' + transportModuleId + '),send:i(216735).$g,encode:i(392719).Rk,captureStopped:()=>i(392719).c9({isCapturingAudio:!1}),language:()=>"auto"})}static stopDictationAfterLocalFlush(e){';
-  return replaceOnce(source, entry, wrapper);
+  return adaptTranscriptParagraphs(replaceOnce(source, entry, wrapper));
 }
-module.exports = { adaptRecordingClient, stopWithAudioFlush };
+module.exports = { adaptRecordingClient, adaptTranscriptParagraphs, stopWithAudioFlush };

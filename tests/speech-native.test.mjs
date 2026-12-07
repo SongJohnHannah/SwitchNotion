@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import native from '../src/speech/native.cjs';
 import compatibility from '../src/client-compat.cjs';
 import sessions from '../src/meeting-audio.cjs';
+import { DeepSeekAsr } from '../src/speech/deepseek-asr.cjs';
+import { SpeechSettings } from '../src/speech/settings.cjs';
 const W = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 function fixture(t) {
   const calls = []; let leases = 0;
@@ -31,6 +34,111 @@ async function client(service) {
   return { ws, messages, wait, send };
 }
 const event = value => { try { return value.startsWith('4') ? JSON.parse(value.slice(1)) : null; } catch { return null; } };
+function deepseekFixture(t, fetchImpl) {
+  const parent = fs.realpathSync(os.tmpdir()), root = fs.mkdtempSync(path.join(parent, 'meeting-asr-'));
+  t.after(() => { assert.equal(path.dirname(fs.realpathSync(root)), parent); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(root, 'provider.local.json'), JSON.stringify({ mode: 'mock', keySource: 'local' }));
+  fs.writeFileSync(path.join(root, 'deepseek-api-key.txt'), 'fixture-only');
+  return { root, deepseekAsr: new DeepSeekAsr({ root, fetchImpl }) };
+}
+function audioFrame(seconds, level) {
+  const pcm = Buffer.alloc(16000 * seconds * 4);
+  for (let i = 0; i < pcm.length; i += 4) pcm.writeFloatLE(level, i);
+  return pcm;
+}
+
+test('DeepSeek handles a full one-hour meeting with ordered segments, silent system audio and a final drain, using only fake HTTP', async t => {
+  let uploadedSeconds = 0, requests = 0, largest = 0;
+  const { deepseekAsr } = deepseekFixture(t, async (url, request) => {
+    assert.equal(url, 'https://api.deepseek.com/v1/tools/asr');
+    assert.equal(request.method, 'POST');
+    assert.equal(request.redirect, 'error');
+    assert.equal(request.headers.Authorization, 'Bearer fixture-only');
+    assert.deepEqual([...request.body.keys()], ['file']);
+    const file = request.body.get('file'), wav = Buffer.from(await file.arrayBuffer());
+    assert.equal(file.type, 'audio/wav'); assert.ok(wav.length <= 8 * 1024 * 1024);
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF'); assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+    assert.equal(wav.readUInt16LE(20), 1); assert.equal(wav.readUInt16LE(22), 1);
+    assert.equal(wav.readUInt32LE(24), 16000); assert.equal(wav.readUInt16LE(34), 16);
+    assert.equal(wav.readUInt32LE(40), wav.length - 44);
+    const seconds = (wav.length - 44) / 32000;
+    largest = Math.max(largest, seconds); uploadedSeconds += seconds; requests++;
+    return Response.json({ text: '模拟会议文字', duration_ms: seconds * 1000 });
+  });
+  const completed = [], ignored = [];
+  const session = new sessions.MeetingAudioSession({ transcriber: 'deepseek', provider: deepseekAsr, emit: event => {
+    if (event.transcription?.status === 'complete') completed.push(event);
+    if (event.transcription?.status === 'ignore') ignored.push(event);
+  } });
+  t.after(() => session.close());
+  await session.handle({ type: '/api/v1/transcriptionInfo', requestId: 'meeting', rootBlockId: B, spaceId: W });
+  const voice = audioFrame(2, .15).toString('base64'), silence = audioFrame(2, 0).toString('base64');
+  for (let frame = 0; frame < 1800; frame++) {
+    for (const [source, base64Audio] of [['microphone', frame === 2 ? silence : voice], ['system_audio', silence]]) {
+      await session.handle({ type: '/api/v1/audioData', requestId: `${source}-${frame}`, blockId: B, spaceId: W, audioSource: source, base64Audio });
+    }
+  }
+  assert.ok(session.sources.get('microphone').segmenter.bytes > 0);
+  await session.handle({ type: '/api/v1/drainTranscription', requestId: 'stop' });
+  assert.equal(session.failure, null); assert.equal(session.queuedBytes, 0);
+  assert.ok(Math.abs(uploadedSeconds - 3600) < 1e-6);
+  assert.equal(largest, 20); assert.equal(requests, completed.length);
+  assert.ok(completed.every(event => event.audioSource === 'microphone' && event.hasUnreliableTranscriptTiming));
+  assert.ok(ignored.every(event => event.audioSource === 'system_audio'));
+  assert.ok(completed.slice(1).every((event, index) => event.segmentSortkey > completed[index].segmentSortkey));
+  assert.ok(Math.abs(completed.at(-1).transcription.audioEndMs - 3600000) < 1e-5);
+  assert.equal(ignored.reduce((sum, event) => sum + event.transcription.audioDuration, 0), 3600);
+});
+
+test('the native meeting switches providers only between recordings and the saved choice survives reopening', async t => {
+  const calls = [];
+  const options = deepseekFixture(t, async (_url, { body }) => {
+    calls.push(body.get('file').size);
+    return Response.json({ text: 'DeepSeek 模拟转写' });
+  });
+  options.provider = { status: () => ({ model: 'medium' }), probe: () => assert.fail('Cloud recording must not warm Whisper') };
+  const speech = new SpeechSettings(options);
+  assert.equal(speech.status().meetingTranscriber, 'local');
+  const service = new native.NativeSpeech({ speech, originAllowed: origin => origin === undefined });
+  speech.native = service; service.transportReady = service.lifecycleReady = service.drainTransportReady = true;
+  t.after(() => service.close());
+  assert.equal((await speech.request('speech.transcriber.select', { transcriber: 'deepseek' })).ok, true);
+  assert.equal((await speech.request('speech.save', { enabled: true })).ok, true);
+  assert.equal(new SpeechSettings(options).status().meetingTranscriber, 'deepseek');
+  const c = await client(service); t.after(() => c.ws.close());
+  c.send('transcriptionInfo', 'cloud-meeting', { rootBlockId: B, spaceId: W });
+  await c.wait(m => event(m)?.requestId === 'cloud-meeting');
+  assert.match(event(await c.wait(m => event(m)?.settings))?.settings.transcription_model_detail, /DeepSeek/);
+  const blocked = await speech.request('speech.transcriber.select', { transcriber: 'local' });
+  assert.equal(blocked.ok, false);
+  const base64Audio = audioFrame(1, .15).toString('base64');
+  c.send('audioData', 'cloud-mic', { blockId: B, spaceId: W, base64Audio });
+  c.send('audioData', 'cloud-system', { blockId: B, spaceId: W, base64Audio, audioSource: 'system_audio' });
+  c.send('drainTranscription', 'cloud-stop');
+  for (const source of ['microphone', 'system_audio']) {
+    const completed = event(await c.wait(m => event(m)?.transcription?.status === 'complete' && event(m)?.audioSource === source));
+    assert.equal(completed.transcription.text, 'DeepSeek 模拟转写');
+  }
+  await c.wait(m => event(m)?.requestId === 'cloud-stop');
+  assert.deepEqual(calls, [32044, 32044]);
+  const pendingTicket = await service.token();
+  assert.equal((await speech.request('speech.transcriber.select', { transcriber: 'local' })).ok, true);
+  assert.equal(service.tickets.has(pendingTicket.accessToken), false);
+  assert.equal(new SpeechSettings(options).status().meetingTranscriber, 'local');
+});
+
+test('DeepSeek API validation rejects missing keys before upload and marks only explicit transient HTTP errors for retry', async t => {
+  let status = 401, calls = 0;
+  const { root, deepseekAsr } = deepseekFixture(t, async () => { calls++; return new Response('', { status }); });
+  const pcm = audioFrame(1, .2);
+  await assert.rejects(deepseekAsr.transcribeDetailed({ pcm }), error => /API Key 无效/.test(error.message) && error.retryable === false);
+  status = 429;
+  await assert.rejects(deepseekAsr.transcribeDetailed({ pcm }), error => error.retryable === true);
+  fs.unlinkSync(path.join(root, 'deepseek-api-key.txt'));
+  await assert.rejects(deepseekAsr.transcribeDetailed({ pcm }), /请先在配置中心/);
+  assert.equal(calls, 2);
+});
+
 test('native start returns its token and accepts a microphone connection while the model is still loading', async t => {
   const f = fixture(t); let finish;
   f.service.speech.provider.probe = () => new Promise(resolve => { finish = resolve; });
@@ -58,6 +166,21 @@ test('a crashed transcriber is retried before the recording is marked failed', a
   const complete = events.find(value => value.transcription?.status === 'complete');
   assert.equal(complete?.transcription.text, '恢复后的文字'); assert.equal(calls, 2); assert.equal(session.failure, null);
   assert.ok(logs.some(value => value.type === 'offline-transcription-retry')); session.close();
+});
+test('meeting text fixes punctuation and contractions without altering mixed-language terms, numbers or track timing', async t => {
+  const events = [];
+  const provider = { transcribe: async () => '中文句子 ,  下一句. 他说： What \'s your name? 用 3.5 分钟讲 episodic memory。' };
+  const session = new sessions.MeetingAudioSession({ provider, emit: event => events.push(event) });
+  t.after(() => session.close());
+  await session.handle({ type: '/api/v1/transcriptionInfo', requestId: 'context', rootBlockId: B, spaceId: W });
+  await session.handle({ type: '/api/v1/audioData', requestId: 'audio', blockId: B, spaceId: W, audioSource: 'system_audio', base64Audio: audioFrame(1, .1).toString('base64') });
+  await session.handle({ type: '/api/v1/drainTranscription', requestId: 'drain' });
+  assert.equal(events.find(event => event.settings).settings.max_block_char_size, 320);
+  const completed = events.find(event => event.transcription?.status === 'complete');
+  assert.equal(completed.transcription.text, '中文句子，下一句。他说：What\'s your name? 用 3.5 分钟讲 episodic memory。');
+  assert.equal(completed.audioSource, 'system_audio');
+  assert.equal(completed.transcription.audioStartMs, 0);
+  assert.equal(completed.transcription.audioEndMs, 1000);
 });
 test('a transcriber that keeps crashing ends the recording with one explicit error', async () => {
   const events = [], logs = []; let calls = 0;

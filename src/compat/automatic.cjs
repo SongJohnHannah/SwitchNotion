@@ -3,7 +3,7 @@ const { parse } = require('./parser.cjs');
 const { inspect } = require('./semantic.cjs');
 const { modules: reviewed } = require('./reviewed.json');
 const { modules: macModules } = require('./macos-reviewed.json');
-const { stopWithAudioFlush } = require('../speech/client.cjs');
+const { adaptTranscriptParagraphs, stopWithAudioFlush } = require('../speech/client.cjs');
 const cache = new Map(), ids = Object.keys(reviewed);
 const hint = new RegExp('(?:^|[,{])\\s*(?:' + ids.join('|') + ')\\s*\\(');
 const knownAsset = /^(?:95271|96975|32453|58104|17521|89269|17048|57590|51103)-[a-f\d]{16}\.js$/;
@@ -111,7 +111,8 @@ function patchModule(module, id, options, source, properties) {
     replace(method.key, 'stopDictationAfterLocalFlush');
     insert(method.start, `static stopDictation(${parameter.name}){return (${stopWithAudioFlush.toString()})(this,${parameter.name},{state:${request}(585823).Ay,transport:${request}(241978),send:${request}(216735).$g,encode:${request}(392719).Rk,captureStopped:()=>${request}(392719).c9({isCapturingAudio:false}),language:()=>"auto"})}`);
   }
-  const patched = edit(module, changes);
+  let patched = edit(module, changes);
+  if (record.kind === 'recording' && options.localSpeechEnabled) patched = adaptTranscriptParagraphs(patched);
   parse('({' + patched + '})', { ecmaVersion: 2024 });
   return patched;
 }

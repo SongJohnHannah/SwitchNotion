@@ -47,10 +47,10 @@
           <label class="check-label"><input id="multi-agent" type="checkbox" checked> 多 Agent 协同</label><p class="field-help">默认开启。复杂任务可并行搜索、读取和分析，页面修改由主 Agent 统一执行与核验。</p>
           <p class="field-help">长任务自动整理上下文并保存已完成进度，无需手动压缩。</p>
           <div id="provider-result" class="inline-result" role="status" hidden></div>
-          <div class="form-actions"><button id="test-deepseek" type="button" class="button secondary">检测连接</button><button type="submit" class="button primary">保存设置</button></div>
+          <div class="form-actions"><button id="test-deepseek" type="button" class="button secondary">检测连接</button><button type="submit" class="button primary">保存 API Key</button></div>
         </form>
-        <div class="note"><span class="local-dot"></span>保存后，下一轮 AI 对话自动生效。</div>
-        <form id="web-sources-form" class="provider-card">
+        <div class="note"><span class="local-dot"></span>模型和开关修改后自动保存，下一轮 AI 对话生效。</div>
+        <div id="web-sources-form" class="provider-card">
           <h2>联网搜索与网页阅读</h2>
           <label class="check-label"><input id="web-sources-enabled" type="checkbox"> 允许 AI 使用公开网页来源</label>
           <p class="field-help">读取网页正文在本机完成，不会沿用 Notion 登录信息。搜索复用配置中心已保存的 DeepSeek 密钥，不单独保存搜索密钥。</p>
@@ -59,12 +59,12 @@
           <p id="web-sources-help" class="field-help">未配置 DeepSeek 密钥时搜索不可用。</p>
           <p class="field-help">关闭或更改联网设置会停止正在运行的联网任务，后续对话使用新设置。</p>
           <div id="web-sources-result" class="inline-result" role="status" hidden></div>
-          <div class="form-actions"><button id="test-web-sources" type="button" class="button secondary">检测搜索连接</button><button type="submit" class="button primary">保存联网设置</button></div>
-        </form>
+          <div class="form-actions"><button id="test-web-sources" type="button" class="button secondary">检测搜索连接</button></div>
+        </div>
       </section>
       <section id="collection-view" hidden>
         <div class="page-heading"><div><span class="eyebrow">CONTENT COLLECTION</span><h1>快捷收集到 Notion</h1><p>视频、音频、图片和文章，按原文顺序保存到指定数据库或父页面。</p></div><button id="open-collection" class="button primary">打开收集窗口 ↗</button></div>
-        <form id="collection-form" class="provider-card">
+        <div id="collection-form" class="provider-card">
           <h2>默认处理选项</h2><p class="field-help">每次收集可以临时修改；已开始的任务保留提交时的选项。</p>
           <label class="check-label"><input id="collection-transcribe" type="checkbox" checked> 视频和音频生成本地逐字稿</label>
           <label class="check-label"><input id="collection-vision" type="checkbox" checked> 默认开启 DeepSeek 图片与视频画面识别</label>
@@ -74,33 +74,43 @@
           <label for="collection-quality">压缩画质</label><select id="collection-quality"><option value="720p">清晰优先 · 720p</option><option value="1080p">更清晰 · 1080p</option><option value="original">保留原始分辨率</option></select>
           <p id="collection-destination" class="field-help">在收集窗口中搜索并设置默认保存位置。</p>
           <p class="field-help">网站登录、浏览器、快捷键、下载组件和本地目录统一在收集窗口的展开选项中管理。支持 Windows x64 和 Apple Silicon Mac。</p>
-          <div id="collection-result" class="inline-result" role="status" hidden></div><div class="form-actions"><button type="submit" class="button primary">保存默认选项</button></div>
-        </form>
+          <div id="collection-result" class="inline-result" role="status" hidden></div>
+        </div>
       </section>
       <section id="speech-view" hidden>
+        <div class="page-heading"><div><h1>会议音频转写</h1><p id="speech-backend">正在读取会议转写设置…</p></div><span id="speech-status" class="badge">尚未检测</span></div>
+        <div id="speech-card" class="provider-card">
+          <label for="meeting-transcriber">会议转写方式</label><select id="meeting-transcriber" aria-describedby="meeting-transcriber-help" disabled><option value="local">本地离线语音转写（默认）</option><option value="deepseek">DeepSeek 语音识别</option></select>
+          <p id="meeting-transcriber-help" class="field-help">选择后立即保存。DeepSeek 模式会将会议音频分段发送给 DeepSeek，并按音频时长计费。</p>
+          <div id="speech-local-panel">
+            <h2>本地离线语音转写</h2><p>中文和英文均在本机识别。Windows 使用 NVIDIA GPU，Apple Silicon Mac 使用 CPU。首次准备缺少的组件时需要联网。</p>
+            <label for="speech-model">录音识别模型</label><select id="speech-model" disabled><option value="large-v3-turbo">Whisper Large-v3 Turbo · 约 1.6 GB</option><option value="medium">Whisper Medium · 约 1.5 GB</option></select><p id="speech-model-help" class="field-help">正在确认当前平台的模型与语音引擎设置…</p>
+            <p id="speech-description" class="field-help">读取状态后显示资源与模型是否载入。</p>
+          </div>
+          <div id="speech-deepseek-panel" hidden>
+            <h2>DeepSeek 语音识别</h2><p>录音时逐段上传，停止后转写最后一段。麦克风和系统声音分别计入音频时长，整段静音会跳过上传。</p>
+            <p id="speech-deepseek-key-state" class="field-help"></p><button id="speech-configure-key" type="button" class="text-button">打开 DeepSeek API Key 设置</button>
+            <p class="field-help">如需将会议录音保存为 MP3，可在下方准备媒体组件。</p>
+          </div>
+          <label class="check-label"><input id="speech-enabled" type="checkbox"> 启用原生会议转写</label><p id="speech-native-state" class="field-help">正在检查原生界面适配状态…</p>
+          <label for="speech-input-mode">录音来源</label><select id="speech-input-mode"><option value="microphone">录音</option><option value="system">系统声音</option><option value="meeting" selected>录音加系统声音</option></select><p class="field-help">默认同时转写麦克风和电脑播放的声音；视频、网页和提示音中的讲话也会被转写，并保留来源标注。只选系统声音时不转写麦克风。更改后请刷新 Notion 页面。</p>
+            <label class="check-label"><input id="speech-summary" type="checkbox" checked> 停止录音后用 DeepSeek 自动生成摘要</label><p class="field-help">开启后会将转录文字和手写笔记发送给 DeepSeek 生成摘要。关闭后只转录。</p>
+            <label class="check-label"><input id="speech-attach-audio" type="checkbox" checked> 停止后将会议录音保存到当前页面</label><p class="field-help">默认开启：将会议音频上传到这场会议所在的 Notion 页面，生成可播放的 MP3 音频块。长会议按约 8 分钟分段保存。关闭后新会议不另存或上传录音，待处理上传也会暂停；转写和摘要设置独立生效。上传确认成功后清理临时音频，失败时保留待重试。</p>
+            <p id="speech-audio-state" class="field-help"></p><button id="retry-meeting-audio" class="button secondary" hidden>重试保存会议录音</button>
+          <div class="form-actions"><button id="prepare-speech" class="button primary">检测并准备</button><button id="test-speech" class="button secondary">录音测试</button><button id="release-speech" class="button secondary">释放资源</button></div>
+          <div id="speech-result" class="inline-result" role="status" hidden></div>
+          <div id="speech-local-test">
+            <progress id="speech-progress" max="100" aria-label="语音模型下载进度" hidden></progress>
+            <pre id="speech-transcript" class="inline-result" hidden></pre>
+            <audio id="speech-playback" controls hidden aria-label="回听本次麦克风录音"></audio><p class="field-help">录音测试只用麦克风，可回听原音并对照文字。测试录音仅保留在本窗口内存，关闭窗口后丢弃。</p>
+          </div>
+        </div>
         <div class="provider-card">
           <h2>音频、视频转逐字稿</h2><p>选择本机音视频文件，离线识别音轨并保存 TXT。支持最多 2 GB、四小时的单个文件；不分析视频画面，不自动润色或翻译。先准备好离线语音和媒体组件。</p>
           <div class="form-actions"><button id="transcript-start" class="button primary">选择音频或视频</button><button id="transcript-prepare" class="button secondary">准备媒体组件</button><button id="transcript-stop" class="button secondary" hidden>停止转写</button><button id="transcript-save" class="button secondary" hidden>保存逐字稿 TXT</button></div>
           <p id="transcript-progress" class="field-help" role="status"></p><pre id="transcript-text" class="inline-result" hidden></pre>
         </div>
         <div class="provider-card"><h2>图片、扫描 PDF 文字识别</h2><p>Windows 与 Mac 使用 mediaocr 的微信原生引擎，本机离线识别，无需微信登录。首次准备需要联网下载引擎和独立 Python 依赖。</p><p id="ocr-state" class="field-help" role="status">首次使用请检测并准备 mediaocr。</p><div class="form-actions"><button id="ocr-prepare" class="button secondary">检测并准备 mediaocr</button><button id="ocr-stop" class="button secondary" hidden>停止准备</button></div></div>
-        <div class="page-heading"><div><span class="eyebrow">OFFLINE SPEECH</span><h1>离线语音转写</h1><p id="speech-backend">正在读取本机语音算子状态…</p></div><span id="speech-status" class="badge">尚未检测</span></div>
-        <div id="speech-card" class="provider-card">
-              <h2>中文和英文，均在本机识别</h2><p>像双语语音输入：说中文出中文，说英文出英文，自动识别，不翻译或润色原话。Windows 使用本项目内置 GPU 算子；Mac 沿用本机离线引擎，缺少的组件会在准备时下载到本地。模型约 1.5～1.6 GB；无需 API Key，不依赖 Codex。停止使用后自动释放资源。</p>
-            <label for="speech-model">录音识别模型</label><select id="speech-model" disabled><option value="large-v3-turbo">Whisper Large-v3 Turbo · 约 1.6 GB</option><option value="medium">Whisper Medium · 约 1.5 GB</option></select><p id="speech-model-help" class="field-help">正在确认当前平台的模型与语音引擎设置…</p>
-          <p id="speech-description" class="field-help">读取状态后显示资源与模型是否载入；可检测当前语音算子的运行状态。</p>
-          <p class="field-help">Windows 使用 NVIDIA GPU；M1 等 Apple Silicon Mac 使用 CPU。Mac 已验证原生会议的开始、停止和收尾，长会议仍需单独验收。语音按短片段识别；DeepSeek 总结需要联网。</p>
-          <label class="check-label"><input id="speech-enabled" type="checkbox"> 启用原生速记的离线转写</label><p id="speech-native-state" class="field-help">正在检查原生界面适配状态…</p>
-          <label for="speech-input-mode">录音来源</label><select id="speech-input-mode"><option value="microphone">录音</option><option value="system">系统声音</option><option value="meeting" selected>录音加系统声音</option></select><p class="field-help">默认同时转写麦克风和电脑播放的声音；视频、网页和提示音中的讲话也会被转写，并保留来源标注。只选系统声音时不转写麦克风。更改后请刷新 Notion 页面。</p>
-            <label class="check-label"><input id="speech-summary" type="checkbox" checked> 停止录音后用 DeepSeek 自动生成摘要</label><p class="field-help">开启后会将转录文字和手写笔记发送给 DeepSeek，摘要需要联网；原始音频在本机转写。关闭后只转录，不自动生成摘要。</p>
-            <label class="check-label"><input id="speech-attach-audio" type="checkbox" checked> 停止后将会议录音保存到当前页面</label><p class="field-help">默认开启：将会议音频上传到这场会议所在的 Notion 页面，生成可播放的 MP3 音频块。长会议按约 8 分钟分段保存。关闭后新会议不另存或上传录音，待处理上传也会暂停；转写和摘要设置独立生效。上传确认成功后清理临时音频，失败时保留待重试。</p>
-            <p id="speech-audio-state" class="field-help"></p><button id="retry-meeting-audio" class="button secondary" hidden>重试保存会议录音</button>
-          <div class="form-actions"><button id="prepare-speech" class="button primary">检测并准备</button><button id="test-speech" class="button secondary">录音测试</button><button id="release-speech" class="button secondary">释放资源</button><button id="save-speech" class="button secondary">保存设置</button></div>
-          <div id="speech-result" class="inline-result" role="status" hidden></div>
-          <progress id="speech-progress" max="100" aria-label="语音模型下载进度" hidden></progress>
-          <pre id="speech-transcript" class="inline-result" hidden></pre>
-          <audio id="speech-playback" controls hidden aria-label="回听本次麦克风录音"></audio><p class="field-help">录音测试只用麦克风，可回听原音并对照文字。测试录音仅保留在本窗口内存，关闭窗口后丢弃，不上传云端。</p>
-        </div>
       </section>
       <section id="login-view" hidden>
         <div class="page-heading"><div><span class="eyebrow">LOCAL LOGIN</span><h1>登录与网络</h1><p>登录信息保存在本机；可为 Notion 开启直连加速。</p></div></div>
@@ -114,7 +124,7 @@
           <label class="check-label"><input id="notion-smart-direct" type="checkbox"> 图片和视频直连加速</label>
           <p class="field-help">Notion 的图片和视频优先直连，线路不可用时回到系统网络。更改后需重新打开 Switch Notion。</p>
           <p id="notion-smart-status" class="field-help"></p>
-          <div class="form-actions"><button id="save-accelerator" class="button secondary">保存网络设置</button><button id="refresh-accelerator" class="button secondary">重新测速</button></div>
+          <div class="form-actions"><button id="refresh-accelerator" class="button secondary">重新测速</button></div>
           <div id="accelerator-result" class="inline-result" role="status" hidden></div>
         </div>
       </section>
@@ -122,7 +132,7 @@
         <div class="page-heading"><div><span class="eyebrow">UPDATES</span><h1>版本与更新</h1><p>更新 Switch Notion，获取最新功能和修复。</p></div></div>
         <div id="client-updates-card" class="provider-card">
           <h2>Switch Notion 程序更新</h2><p id="client-code-version" class="dialog-description">正在读取当前代码版本…</p>
-          <p id="client-code-help" class="field-help">点击后检查并下载最新代码，运行全量测试，完成后自动重启。测试需要几分钟，请先确认页面编辑已同步，并结束录音或 AI 任务。</p>
+          <p id="client-code-help" class="field-help">点击后检查当前安装可用的更新。更新前请确认页面编辑已同步，并结束录音或 AI 任务。</p>
           <progress id="client-update-progress" max="100" value="0" aria-label="更新进度" hidden></progress>
           <div class="form-actions"><button id="update-switch-notion" class="button primary">更新 Switch Notion</button></div>
           <div id="client-updates-result" class="inline-result" role="status" hidden></div>

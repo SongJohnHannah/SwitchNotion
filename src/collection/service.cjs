@@ -123,8 +123,11 @@ class CollectionService extends EventEmitter {
   }
   async configure(input) {
     if (this.configError) throw Error(this.configError);
-    const next = preferences(input, this.settings);
-    if (Object.hasOwn(input, 'destination') && next.destination) await this.notion.verifyTarget(next.destination, AbortSignal.timeout(30000));
+    let next = preferences(input, this.settings);
+    if (Object.hasOwn(input, 'destination') && next.destination) {
+      await this.notion.verifyTarget(next.destination, AbortSignal.timeout(30000));
+      next = preferences(input, this.settings);
+    }
     this.writeSettings(next);
     if (!next.keepHistory) for (const job of this.jobs.values()) if (job.status === 'completed' && !job.historyCleared) this.forgetCompleted(job);
     this.emit('settings'); this.emit('change'); return { message: '内容收集设置已保存，新任务使用新设置。', settings: next };

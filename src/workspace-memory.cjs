@@ -63,9 +63,9 @@ class WorkspaceMemory {
     mutate(row); row.revision++; this.write(data); return this.state(key);
   }
   configure(key, revision, { enabled, instructions }) {
-    if (typeof enabled !== 'boolean') fail('开关无效。');
-    const body = text(instructions, 16000, true);
-    return this.change(key, revision, row => { row.enabled = enabled; row.instructions = body; });
+    if (enabled === undefined && instructions === undefined || enabled !== undefined && typeof enabled !== 'boolean') fail('开关无效。');
+    const body = instructions === undefined ? undefined : text(instructions, 16000, true);
+    return this.change(key, revision, row => { if (enabled !== undefined) row.enabled = enabled; if (body !== undefined) row.instructions = body; });
   }
   save(key, revision, { id, content }) {
     const body = text(content, 4000);
@@ -95,6 +95,15 @@ class WorkspaceMemory {
       if (index < 0 && row.skills.length >= 30) fail('最多保留 30 个技能。');
       if (row.skills.some(item => item.id !== skill.id && item.name === skill.name)) fail('技能名称重复。');
       if (index < 0) row.skills.push(skill); else row.skills[index] = skill;
+    });
+  }
+  configureSkill(key, revision, { id, automatic, enabled }) {
+    if (!uuid(id) || automatic === undefined && enabled === undefined || [automatic, enabled].some(value => value !== undefined && typeof value !== 'boolean')) fail('技能标识或开关无效。');
+    return this.change(key, revision, row => {
+      const skill = row.skills.find(item => item.id === id);
+      if (!skill) fail('技能已被移除。');
+      if (automatic !== undefined) skill.automatic = automatic;
+      if (enabled !== undefined) skill.enabled = enabled;
     });
   }
   removeSkill(key, revision, id) {

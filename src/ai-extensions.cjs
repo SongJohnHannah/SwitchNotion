@@ -49,7 +49,7 @@ class AiExtensions {
   }
   async request(action, input) {
     try {
-      const fields = { 'mcp.state': ['key'], 'mcp.save': ['key', 'id', 'name', 'transport', 'enabled', 'url', 'token', 'forgetToken', 'command', 'args'], 'mcp.remove': ['key', 'id'], 'mcp.test': ['key', 'id'], 'mcp.login': ['key', 'id', 'clientId', 'scope'], 'mcp.logout': ['key', 'id'], 'mcp.cancel': ['key', 'id'], 'browser.configure': ['key', 'enabled'], 'approval.configure': ['key', 'mode'] };
+      const fields = { 'mcp.state': ['key'], 'mcp.save': ['key', 'id', 'name', 'transport', 'enabled', 'url', 'token', 'forgetToken', 'command', 'args'], 'mcp.configure': ['key', 'id', 'enabled'], 'mcp.remove': ['key', 'id'], 'mcp.test': ['key', 'id'], 'mcp.login': ['key', 'id', 'clientId', 'scope'], 'mcp.logout': ['key', 'id'], 'mcp.cancel': ['key', 'id'], 'browser.configure': ['key', 'enabled'], 'approval.configure': ['key', 'mode'] };
       if (!Object.hasOwn(fields, action) || !input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !fields[action].includes(k)) || JSON.stringify(input).length > 40000) throw Error('Notion MCP 配置参数无效。');
       const data = this.read(), servers = this.servers(input.key, data), before = servers.find(item => item.id === input.id);
       if (action === 'mcp.save') {
@@ -60,6 +60,9 @@ class AiExtensions {
         if (!before && servers.length >= 12) throw Error('Notion MCP 每个工作区最多配置 12 个服务。');
         if (before) servers.splice(servers.indexOf(before), 1, server); else servers.push(server);
         data.scopes[input.key] = { ...data.scopes[input.key], servers }; this.write(data);
+      } else if (action === 'mcp.configure') {
+        if (!before || typeof input.enabled !== 'boolean') throw Error('Notion MCP 服务不存在或开关无效。');
+        before.enabled = input.enabled; this.write(data);
       } else if (action === 'mcp.remove') {
         if (!before) throw Error('Notion MCP 服务已被移除。');
         this.oauth?.cancel(input.key + ':' + before.id);

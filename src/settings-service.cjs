@@ -9,6 +9,8 @@ const { ProviderRouter } = require('./provider.cjs');
 const { models } = require('./native-models.cjs');
 const { WebSources } = require('./web-sources.cjs');
 const { WorkspaceMemory } = require('./workspace-memory.cjs');
+const { writeAtomicJson } = require('./speech/atomic-json.cjs');
+const thinkingOptions = config => ({ thinking: config.thinking === 'enabled', reasoningEffort: ['low', 'high', 'max'].includes(config.reasoningEffort) ? config.reasoningEffort : 'high' });
 const idFor = profile => createHash('sha256').update(profile.workspaceId || profile.apiKey || profile.apiKeyFile).digest('hex').slice(0, 24);
 const keyText = value => {
   if (typeof value !== 'string' || !value.trim() || value.length > 1024 || /[\r\n]/.test(value.trim())) throw Error('请填写有效的 API Key。');
@@ -58,7 +60,7 @@ class SettingsService {
     const project = process.env.NOTION_SWITCH_PROJECT || path.dirname(this.root);
     return { workspaces: profiles.map(p => this.publicProfile(p)), accelerator: { ...network, runtime,
       supported, componentReady: supported && !!smartLaunch.executable(this.root, project) },
-      webSources: this.webSources.state(), deepseek: { keyConfigured: status.keyConfigured === true, model: models.some(m => m.apiId === status.model) ? status.model : 'deepseek-flash', thinking: status.thinking === true, reasoningEffort: status.reasoningEffort || 'high', multiAgent: status.multiAgent !== false, models: models.map(m => ({ id: m.apiId, name: m.label })) } };
+      webSources: this.webSources.state(), deepseek: { ...this.deepseekPreferences(), keyConfigured: status.keyConfigured === true, models: models.map(m => ({ id: m.apiId, name: m.label })) } };
   }
   async identity(apiKey) {
     const profile = { apiKey }, client = this.router.client(profile);
@@ -108,7 +110,22 @@ class SettingsService {
     let config;
     try { config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}; }
     catch { throw Error('DeepSeek 配置无法读取，请联系开发者修复。'); }
-    return { ...config, maxTokens: 'max', baseUrl: 'https://api.deepseek.com', apiKeyFile: 'deepseek-api-key.txt' };
+    return { mode: 'mock', ...config, maxTokens: 'max', baseUrl: 'https://api.deepseek.com', apiKeyFile: 'deepseek-api-key.txt' };
+  }
+  deepseekPreferences(config) {
+    if (!config) { try { config = this.provider.config(); } catch { config = {}; } }
+    return { ...thinkingOptions(config), model: models.some(m => m.apiId === config.model) ? config.model : 'deepseek-flash', multiAgent: config.multiAgent !== false };
+  }
+  async saveDeepseekPreferences(input) {
+    if (!Object.keys(input).length || input.model !== undefined && !models.some(m => m.apiId === input.model)) throw Error('请选择有效的 DeepSeek 模型或设置。');
+    if (input.thinking !== undefined && !['enabled', 'disabled'].includes(input.thinking)) throw Error('请选择有效的思考模式。');
+    if (input.reasoningEffort !== undefined && !['low', 'high', 'max'].includes(input.reasoningEffort)) throw Error('请选择有效的思考强度。');
+    if (input.multiAgent !== undefined && !['enabled', 'disabled'].includes(input.multiAgent)) throw Error('请选择有效的协同模式。');
+    const config = this.provider.config();
+    Object.assign(config, { ...(input.model && { model: input.model }), ...(input.thinking && { thinking: input.thinking }),
+      ...(input.reasoningEffort && { reasoningEffort: input.reasoningEffort }), ...(input.multiAgent && { multiAgent: input.multiAgent === 'enabled' }) });
+    await writeAtomicJson(path.join(this.root, 'provider.local.json'), config);
+    return { ...this.deepseekPreferences(config), message: 'DeepSeek 设置已保存，下一轮 AI 对话生效。' };
   }
   async testDeepseek(input) {
     const config = this.deepseekConfig(), apiKey = input.apiKey?.trim() ? keyText(input.apiKey) : this.provider.key(config);
@@ -131,21 +148,17 @@ class SettingsService {
     const checked = await this.testDeepseek({ apiKey });
     if (!checked.availableModels.includes(input.model)) throw Error('当前 API Key 无权使用这个模型，请选择另一个模型。');
     fs.writeFileSync(path.join(this.root, 'deepseek-api-key.txt'), apiKey, { mode: 0o600, flush: true });
-    fs.writeFileSync(path.join(this.root, 'provider.local.json'), JSON.stringify({ ...config, mode: 'deepseek', model: input.model, keySource: 'local', thinking: input.thinking || config.thinking || 'disabled', reasoningEffort: input.reasoningEffort || config.reasoningEffort || 'high', multiAgent: input.multiAgent === undefined ? config.multiAgent !== false : input.multiAgent === 'enabled' }, null, 2) + '\n', { mode: 0o600, flush: true });
+    await writeAtomicJson(path.join(this.root, 'provider.local.json'), { ...config, mode: 'deepseek', model: input.model, keySource: 'local', thinking: input.thinking || config.thinking || 'disabled', reasoningEffort: input.reasoningEffort || config.reasoningEffort || 'high', multiAgent: input.multiAgent === undefined ? config.multiAgent !== false : input.multiAgent === 'enabled' });
     return { message: 'DeepSeek 已保存，下一轮 AI 对话生效' };
   }
-  thinkingState() {
-    const config = this.provider.config();
-    const reasoningEffort = ['low', 'high', 'max'].includes(config.reasoningEffort) ? config.reasoningEffort : 'high';
-    return { thinking: config.thinking === 'enabled', reasoningEffort };
-  }
-  saveThinking({ effort }) {
+  thinkingState() { return thinkingOptions(this.provider.config()); }
+  async saveThinking({ effort }) {
     if (!['none', 'low', 'high', 'max'].includes(effort)) throw Error('请选择有效的思考模式。');
     const config = this.provider.config();
     if (config.mode !== 'deepseek') throw Error('请先在配置中心启用 DeepSeek。');
     config.thinking = effort === 'none' ? 'disabled' : 'enabled';
     if (effort !== 'none') config.reasoningEffort = effort;
-    fs.writeFileSync(path.join(this.root, 'provider.local.json'), JSON.stringify(config, null, 2) + '\n', { mode: 0o600, flush: true });
+    await writeAtomicJson(path.join(this.root, 'provider.local.json'), config);
     return this.thinkingState();
   }
   async saveAccelerator(input) {
@@ -179,8 +192,8 @@ class SettingsService {
     if (typeof action === 'string' && action.startsWith('transfer.')) return this.transfer?.request(action, input) || Promise.resolve({ ok: false, error: '对话同步尚未就绪。' });
     if (typeof action === 'string' && /^(mcp|browser|approval)\./.test(action)) return this.extensions?.request(action, input) || Promise.resolve({ ok: false, error: 'Notion MCP 服务尚未就绪。' });
     if (typeof action === 'string' && /^(memory|skill)\./.test(action)) return this.memoryRequest(action, input);
-    const methods = { state: 'state', 'workspace.save': 'saveWorkspace', 'workspace.test': 'testWorkspace', 'workspace.remove': 'removeWorkspace', 'accelerator.save': 'saveAccelerator', 'accelerator.refresh': 'refreshAccelerator', 'deepseek.save': 'saveDeepseek', 'deepseek.test': 'testDeepseek', 'deepseek.thinking': 'thinkingState', 'deepseek.thinking.save': 'saveThinking', 'web.save': 'saveWebSources', 'web.test': 'testWebSources' };
-    const allowed = { state: [], 'workspace.save': ['id', 'name', 'apiKey'], 'workspace.test': ['id', 'apiKey'], 'workspace.remove': ['id'], 'accelerator.save': ['bypassVpn', 'autoIp', 'smartDirect'], 'accelerator.refresh': [], 'deepseek.save': ['apiKey', 'model', 'thinking', 'reasoningEffort', 'multiAgent'], 'deepseek.test': ['apiKey'], 'deepseek.thinking': [], 'deepseek.thinking.save': ['effort'], 'web.save': ['enabled', 'searchEnabled'], 'web.test': ['apiKey'] };
+    const methods = { state: 'state', 'workspace.save': 'saveWorkspace', 'workspace.test': 'testWorkspace', 'workspace.remove': 'removeWorkspace', 'accelerator.save': 'saveAccelerator', 'accelerator.refresh': 'refreshAccelerator', 'deepseek.save': 'saveDeepseek', 'deepseek.preferences.save': 'saveDeepseekPreferences', 'deepseek.test': 'testDeepseek', 'deepseek.thinking': 'thinkingState', 'deepseek.thinking.save': 'saveThinking', 'web.save': 'saveWebSources', 'web.test': 'testWebSources' };
+    const allowed = { state: [], 'workspace.save': ['id', 'name', 'apiKey'], 'workspace.test': ['id', 'apiKey'], 'workspace.remove': ['id'], 'accelerator.save': ['bypassVpn', 'autoIp', 'smartDirect'], 'accelerator.refresh': [], 'deepseek.save': ['apiKey', 'model', 'thinking', 'reasoningEffort', 'multiAgent'], 'deepseek.preferences.save': ['model', 'thinking', 'reasoningEffort', 'multiAgent'], 'deepseek.test': ['apiKey'], 'deepseek.thinking': [], 'deepseek.thinking.save': ['effort'], 'web.save': ['enabled', 'searchEnabled'], 'web.test': ['apiKey'] };
     const job = async () => {
       if (!Object.hasOwn(methods, action) || !input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !allowed[action].includes(k)) || Object.values(input).some(v => typeof v !== 'string' || v.length > 1024)) return { ok: false, error: '无法识别这项操作，请刷新后重试。' };
       try { return { ok: true, result: await this[methods[action]](input) }; }
@@ -190,7 +203,8 @@ class SettingsService {
         if (/^Notion API 返回 HTTP (?:403|404)\b/.test(message)) return { ok: false, error: '无法访问页面，请检查连接权限，并在 Notion 中授权页面。' };
         // Never forward raw parser, transport or upstream response errors.
         const safe = /^(请|该工作区|这个|当前|目前|DeepSeek |Notion (?:联网|API 返回 HTTP|当前连接未返回|统一配置写入核验失败|统一工作区配置不是有效 JSON|工作区连接配置))/.test(message) && !/(?:ntn_|secret_|sk-)[a-zA-Z0-9_-]{8}/.test(message);
-        return { ok: false, error: safe ? message : '操作未完成，请检查网络和 API Key 后重试。' };
+        const preference = ['deepseek.preferences.save', 'deepseek.thinking.save', 'accelerator.save', 'web.save'].includes(action);
+        return { ok: false, error: safe ? message : preference ? '设置保存失败，请检查本机配置目录后重试。' : '操作未完成，请检查网络和 API Key 后重试。' };
       }
     };
     const next = this.queue.then(job); this.queue = next.catch(() => {}); return next;
@@ -199,14 +213,14 @@ class SettingsService {
   testWebSources(input) { return this.webSources.test(input); }
   async memoryRequest(action, input) {
     try {
-      const fields = { 'memory.scopes': [], 'memory.get': ['key'], 'memory.configure': ['key', 'revision', 'enabled', 'instructions'], 'memory.save': ['key', 'revision', 'id', 'content'], 'memory.remove': ['key', 'revision', 'id'], 'memory.clear': ['key', 'revision'], 'skill.save': ['key', 'revision', 'id', 'name', 'description', 'content', 'automatic', 'enabled'], 'skill.remove': ['key', 'revision', 'id'] };
+      const fields = { 'memory.scopes': [], 'memory.get': ['key'], 'memory.configure': ['key', 'revision', 'enabled', 'instructions'], 'memory.save': ['key', 'revision', 'id', 'content'], 'memory.remove': ['key', 'revision', 'id'], 'memory.clear': ['key', 'revision'], 'skill.save': ['key', 'revision', 'id', 'name', 'description', 'content', 'automatic', 'enabled'], 'skill.configure': ['key', 'revision', 'id', 'automatic', 'enabled'], 'skill.remove': ['key', 'revision', 'id'] };
       if (!Object.hasOwn(fields, action) || !input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !fields[action].includes(k)) || JSON.stringify(input).length > 45000) throw Error('Notion 工作区记忆参数无效。');
       if (action === 'memory.scopes') {
         const profiles = await this.profiles();
         return { ok: true, result: { scopes: this.memory.scopes().map(row => { const profile = profiles.find(p => p.workspaceId === row.spaceId); return { key: row.key, profileId: profile ? idFor(profile) : null, enabled: row.enabled, count: row.count, name: profile?.workspaceName || 'Notion 工作区' }; }) } };
       }
       const { key, revision, id } = input;
-      const result = action === 'memory.get' ? this.memory.state(key) : action === 'memory.configure' ? this.memory.configure(key, revision, input) : action === 'memory.save' ? this.memory.save(key, revision, input) : action === 'memory.remove' ? this.memory.remove(key, revision, id) : action === 'memory.clear' ? this.memory.clear(key, revision) : action === 'skill.save' ? this.memory.saveSkill(key, revision, input) : this.memory.removeSkill(key, revision, id);
+      const result = action === 'memory.get' ? this.memory.state(key) : action === 'memory.configure' ? this.memory.configure(key, revision, input) : action === 'memory.save' ? this.memory.save(key, revision, input) : action === 'memory.remove' ? this.memory.remove(key, revision, id) : action === 'memory.clear' ? this.memory.clear(key, revision) : action === 'skill.save' ? this.memory.saveSkill(key, revision, input) : action === 'skill.configure' ? this.memory.configureSkill(key, revision, input) : this.memory.removeSkill(key, revision, id);
       return { ok: true, result };
     } catch (error) { return { ok: false, error: /^Notion 工作区记忆/.test(error.message) ? error.message : '记忆操作未完成，请刷新后重试。' }; }
   }
