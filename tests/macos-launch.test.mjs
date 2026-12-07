@@ -88,9 +88,9 @@ test('Mac cleanup tolerates a recreated Finder file, preserves neighboring state
   }
 });
 
-function archive(version = '7.40.20') {
+function archive(version = '7.40.20', electron = '44.9.1') {
   const source = 'const electron=require("electron");const hooks=["session-created","web-contents-created","protocol.handle","session.fromPartition","whenReady","notion.com"];';
-  const files = { 'package.json': JSON.stringify({ name: 'Notion', productName: 'Notion', version, main: './.webpack/main', devDependencies: { electron: '44.9.1' } }), '.webpack/main/index.js': source };
+  const files = { 'package.json': JSON.stringify({ name: 'Notion', productName: 'Notion', version, main: './.webpack/main', devDependencies: { electron } }), '.webpack/main/index.js': source };
   const header = { files: {} }; let offset = 0; const content = [];
   for (const [name, value] of Object.entries(files)) {
     const bytes = Buffer.from(value), parts = name.split('/'); let node = header;
@@ -127,8 +127,8 @@ function fixture(t) {
   fs.mkdirSync(path.join(source.resources, 'zh_CN.lproj'));
   const macho = Buffer.alloc(32); macho.writeUInt32LE(0xfeedfacf); macho.writeUInt32LE(0x0100000c, 4);
   fs.writeFileSync(source.executable, macho);
-  function install(version) {
-    const bytes = archive(version); fs.writeFileSync(source.archive, bytes);
+  function install(version, electron) {
+    const bytes = archive(version, electron); fs.writeFileSync(source.archive, bytes);
     fs.writeFileSync(path.join(source.resources, 'app-update.yml'), 'provider: generic\nurl: https://fixture.invalid/official-installer');
     fs.writeFileSync(path.join(source.appRoot, 'Contents/Info.plist'), JSON.stringify({ CFBundleName: 'Notion', CFBundleIdentifier: 'notion.id', CFBundleDisplayName: 'Notion',
       CFBundleURLTypes: ['notion'], ElectronTeamID: 'LBQJ96FQ8D', CFBundleIconFile: 'electron.icns',
@@ -183,7 +183,7 @@ test('renamed runtime can roll back to an existing legacy Notion.app without cha
   assert.equal(fs.readFileSync(local, 'utf8'), 'preserved');
 });
 
-test('M1 updates and rollback preserve signed bundle metadata and local state across full runtime swaps', t => {
+test('M1 upgrades to Notion 7.46.1 with Electron 45 and preserves signed bundle metadata and rollback', t => {
   const f = fixture(t), options = { ...f, source: f.source.appRoot };
   prepareRuntime(options); acceptRuntime(options);
   const runtime = f.platform.runtimeLayout(path.join(f.root, 'runtime'));
@@ -191,21 +191,24 @@ test('M1 updates and rollback preserve signed bundle metadata and local state ac
   const original = fs.readFileSync(runtime.archive);
   const local = path.join(f.root, 'profile', 'fixture-session');
   fs.mkdirSync(path.dirname(local)); fs.writeFileSync(local, 'fixture local state');
-  const next = f.install('7.40.21');
-  assert.equal(prepareRuntime({ ...options, force: true }).pendingValidation, true);
+  const next = f.install('7.46.1', '45.3.1');
+  const status = updateStatus(options);
+  assert.equal(status.originalVersion, '7.46.1', status.message);
+  assert.equal(status.available, true);
+  assert.equal(prepareRuntime({ ...options, syncOriginal: true }).pendingValidation, true);
   assert.deepEqual(fs.readFileSync(previous.archive), original);
   assert.equal(fs.existsSync(previous.executable), true);
   const info = JSON.parse(fs.readFileSync(path.join(runtime.appRoot, 'Contents/Info.plist'), 'utf8'));
   assert.equal(info.CFBundleIdentifier, 'com.notionswitch.desktop');
   assert.equal(info.ElectronAsarIntegrity['Resources/app.asar'].hash, runtimeModule.headerHash(fs.readFileSync(runtime.archive)));
   acceptRuntime(options);
-  assert.equal(updateStatus(options).prototypeVersion, '7.40.21');
+  assert.equal(updateStatus(options).prototypeVersion, '7.46.1');
   assert.equal(updateStatus(options).previousVersion, '7.40.20');
   rollbackRuntime(options);
   assert.deepEqual(fs.readFileSync(runtime.archive), original);
   assert.equal(updateStatus(options).prototypeVersion, '7.40.20');
   assert.equal(prepareRuntime(options).updateStatus, 'held');
-  assert.equal(prepareRuntime({ ...options, force: true }).version, '7.40.21');
+  assert.equal(prepareRuntime({ ...options, syncOriginal: true }).version, '7.46.1');
   acceptRuntime(options);
   assert.equal(fs.readFileSync(local, 'utf8'), 'fixture local state');
   assert.deepEqual(fs.readFileSync(f.source.archive), next);

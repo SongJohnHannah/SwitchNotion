@@ -202,7 +202,7 @@ test('changed hook boundaries, Electron major versions and path traversal are re
   const mac = platformModule.createDesktopPlatform({ id: 'darwin', arch: 'arm64' }).compatibility;
   assert.throws(() => inspectDesktop(make({}, main.replace('protocol.handle', 'different API')), windows), /接入点/);
   assert.throws(() => inspectDesktop(make({ devDependencies: { electron: '46.0.0' } }), windows), /Electron/);
-  assert.throws(() => inspectDesktop(make({ devDependencies: { electron: '45.3.1' } }), mac), /Electron/);
+  assert.throws(() => inspectDesktop(make({ devDependencies: { electron: '46.0.0' } }), mac), /Electron/);
   assert.throws(() => inspectDesktop(make({ main: '../outside.js' }), windows), /启动入口/);
 });
 test('live prototypes and concurrent launchers are never overwritten', t => {

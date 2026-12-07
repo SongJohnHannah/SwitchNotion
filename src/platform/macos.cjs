@@ -9,7 +9,7 @@ function macos({ home, arch, execFileSync, fs }) {
   };
   return {
     id: 'darwin', label: 'macOS', capabilities: { prepareRuntime: arch === 'arm64', launchRuntime: arch === 'arm64', syncLogin: arch === 'arm64' },
-    compatibility: { enabled: true, reviewedBuilds, versionPattern: /^7\.\d+\.\d+$/, electronPattern: /^44\./ },
+    compatibility: { enabled: true, reviewedBuilds, versionPattern: /^7\.\d+\.\d+$/, electronPattern: /^(?:44|45)\./ },
     installationLayout(candidate) {
       const absolute = path.resolve(candidate);
       return layout(path.basename(absolute) === 'Notion' && path.basename(path.dirname(absolute)) === 'MacOS'
