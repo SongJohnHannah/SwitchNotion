@@ -1,15 +1,23 @@
-name: Build desktop release
+name: Build desktop packages
 
 on:
   push:
+    branches:
+      - '**'
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (for example, 1.0.0)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-release-${{ github.ref }}
+env:
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
   package:
@@ -30,23 +38,26 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: Check release version
-        run: node -e "if (process.env.GITHUB_REF_NAME !== require('./package.json').version) throw Error('The tag must match package.json version')"
       - name: Build ZIP and checksum
         shell: pwsh
         env:
           PACKAGE_SCRIPT: ${{ matrix.script }}
           PACKAGE_PLATFORM: ${{ matrix.platform }}
         run: |
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid package version' }
+          if ($env:RELEASE_TAG -and $env:RELEASE_TAG -ne $version) { throw 'The tag must match package.json version' }
+
           $result = npm run --silent $env:PACKAGE_SCRIPT | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           New-Item -ItemType Directory -Path release-assets | Out-Null
-          $name = "NotionSwitch-$env:GITHUB_REF_NAME-$env:PACKAGE_PLATFORM.zip"
+          $name = "NotionSwitch-$version-$env:PACKAGE_PLATFORM.zip"
           $archive = Join-Path release-assets $name
           Copy-Item -LiteralPath $result.archive -Destination $archive
           $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -61,10 +72,13 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: package
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+    concurrency:
+      group: desktop-release-${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -77,8 +91,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          windows="NotionSwitch-$GITHUB_REF_NAME-windows-x64.zip"
-          mac="NotionSwitch-$GITHUB_REF_NAME-mac-arm64.zip"
+          windows="NotionSwitch-$RELEASE_TAG-windows-x64.zip"
+          mac="NotionSwitch-$RELEASE_TAG-mac-arm64.zip"
           sha256sum --check --strict -- "$windows.sha256" "$mac.sha256"
           cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
           ## 下载与启动
@@ -87,7 +101,7 @@ jobs:
           - **Apple Silicon Mac（M1 及后续芯片）**：解压后打开 `SwitchNotion.app`。首次启动可按提示准备 Node.js。分发包未使用 Apple Developer ID 签名和公证。
           - 两个平台都需要预先安装兼容的官方 Notion 桌面客户端。每个 ZIP 都提供对应的 SHA-256 校验文件。
           EOF
-          gh release create "$GITHUB_REF_NAME" --verify-tag \
-            --title "SwitchNotion $GITHUB_REF_NAME" --generate-notes \
+          gh release create "$RELEASE_TAG" --verify-tag \
+            --title "SwitchNotion $RELEASE_TAG" --generate-notes \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
             "$windows" "$windows.sha256" "$mac" "$mac.sha256"
