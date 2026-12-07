@@ -12,7 +12,7 @@ function startProject(project, root, checking) {
     // must not keep the old updater cached while preparing the new code.
     const child = spawn(process.execPath, [path.join(project, 'scripts/start-desktop.mjs')], { cwd: project, windowsHide: true,
       env: { ...process.env, NOTION_SWITCH_ROOT: root, NOTION_SWITCH_PROJECT: project,
-        NOTION_SWITCH_FORCE_UPDATE: '0', NOTION_SWITCH_OPEN_SETTINGS: '1', NOTION_SWITCH_UPDATE_VIEW: '1', NOTION_SWITCH_CLIENT_UPDATE: checking ? '1' : '0' },
+        NOTION_SWITCH_FORCE_UPDATE: '0', NOTION_SWITCH_SYNC_ORIGINAL: '0', NOTION_SWITCH_OPEN_SETTINGS: '1', NOTION_SWITCH_UPDATE_VIEW: '1', NOTION_SWITCH_CLIENT_UPDATE: checking ? '1' : '0' },
       stdio: ['ignore', log, log] });
     fs.closeSync(log);
     child.once('error', reject); child.once('exit', code => code === 0 ? resolve() : reject(Error('新代码未通过启动检查。')));

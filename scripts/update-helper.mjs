@@ -24,7 +24,8 @@ if (mode === 'client') {
   process.exit(applied ? 0 : 1);
 }
 if (mode === 'rollback') rollbackRuntime();
-process.env.NOTION_SWITCH_FORCE_UPDATE = mode === 'update' ? '1' : '0';
+process.env.NOTION_SWITCH_FORCE_UPDATE = '0';
+process.env.NOTION_SWITCH_SYNC_ORIGINAL = mode === 'update' ? '1' : '0';
 process.env.NOTION_SWITCH_OPEN_SETTINGS = '1'; process.env.NOTION_SWITCH_UPDATE_VIEW = '1';
 process.argv = [process.execPath, fileURLToPath(new URL('./start-desktop.mjs', import.meta.url))];
 await import('./start-desktop.mjs');

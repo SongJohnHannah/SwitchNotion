@@ -22,5 +22,5 @@ if (fs.existsSync(control)) {
     if (!closed) throw Error('原型尚未完全退出，更新未应用。请退出原型后重试。');
   }
 }
-process.env.NOTION_SWITCH_FORCE_UPDATE = '1'; process.env.NOTION_SWITCH_OPEN_SETTINGS = '1'; process.env.NOTION_SWITCH_UPDATE_VIEW = '1';
+process.env.NOTION_SWITCH_SYNC_ORIGINAL = '1'; process.env.NOTION_SWITCH_OPEN_SETTINGS = '1'; process.env.NOTION_SWITCH_UPDATE_VIEW = '1';
 await import('./start-desktop.mjs');

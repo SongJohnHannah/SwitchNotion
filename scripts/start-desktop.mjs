@@ -69,7 +69,10 @@ const directStart = process.argv[1] && path.resolve(process.argv[1]) === fileURL
 launchStatus('正在准备运行文件；首次启动或同步更新可能需要几分钟…');
 let prepared;
 try {
-  prepared = prepare(directStart ? process.argv[2] : undefined, { force: process.env.NOTION_SWITCH_FORCE_UPDATE === '1' });
+  prepared = prepare(directStart ? process.argv[2] : undefined, {
+    force: process.env.NOTION_SWITCH_FORCE_UPDATE === '1',
+    syncOriginal: process.env.NOTION_SWITCH_SYNC_ORIGINAL === '1'
+  });
 } catch (error) {
   if (!(error instanceof DesktopSourceError) || !windowsBootstrap) throw error;
   // launch.ps1 opens the installation picker only when preparation confirms it is needed.

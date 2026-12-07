@@ -46,7 +46,7 @@ test('compatible future patch versions stage automatically, preserve user data, 
   assert.equal(updateStatus(f).available, true); assert.equal(prepareRuntime(f).version, '7.40.21'); acceptRuntime(f);
   assert.equal(updateStatus(f).previousVersion, '7.40.20');
   rollbackRuntime(f); assert.equal(prepareRuntime(f).updateStatus, 'held');
-  assert.equal(updateStatus(f).prototypeVersion, '7.40.20'); assert.equal(prepareRuntime({ ...f, force: true }).version, '7.40.21');
+  assert.equal(updateStatus(f).prototypeVersion, '7.40.20'); assert.equal(prepareRuntime({ ...f, syncOriginal: true }).version, '7.40.21');
   for (const file of ['profile/Local State', 'deepseek-api-key.txt', 'conversations.local.json']) assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), 'untouched fixture data');
 });
 test('failed staging and incompatible releases keep the current runtime and original installation intact', t => {
@@ -82,6 +82,83 @@ test('the last synchronization result reports its own status independently of cu
   fs.writeFileSync(path.join(f.root, 'update-status.json'), JSON.stringify({ status: 'blocked', message: '更新未完成。' }));
   build(f.source, '7.40.20');
   assert.equal(updateStatus(f).compatible, true); assert.equal(updateStatus(f).lastStatus, 'blocked');
+});
+
+test('Windows adapter-only updates reuse the validated executable and keep rollback independent', t => {
+  const f = fixture(t), src = path.join(f.sourceProject, 'src');
+  fs.mkdirSync(path.join(src, 'platform'));
+  fs.writeFileSync(path.join(src, 'app-icon.ico'), 'fixture icon');
+  fs.writeFileSync(path.join(src, 'platform/windows.cjs'), 'fixture Windows adapter');
+  fs.writeFileSync(path.join(src, 'platform/windows-icon.ps1'), 'fixture icon writer');
+  let finalizations = 0;
+  const platform = { ...f.platform, finalizeRuntime(layout) {
+    fs.appendFileSync(layout.executable, ' branded ' + (++finalizations));
+  } };
+  build(f.source, '7.40.20');
+  prepareRuntime({ ...f, platform }); acceptRuntime({ ...f, platform });
+  const executable = path.join(f.root, 'runtime/Notion.exe');
+  const binary = fs.readFileSync(executable);
+
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// updated adapter');
+  const updated = prepareRuntime({ ...f, platform });
+  assert.equal(updated.executableReused, true);
+  assert.equal(finalizations, 1);
+  assert.deepEqual(fs.readFileSync(executable), binary);
+  assert.match(fs.readFileSync(path.join(f.root, 'runtime/resources/notion-switch/desktop-hook.cjs'), 'utf8'), /updated adapter/);
+  fs.appendFileSync(executable, ' fixture change');
+  rollbackRuntime({ ...f, platform });
+  assert.deepEqual(fs.readFileSync(executable), binary);
+
+  fs.writeFileSync(path.join(src, 'app-icon.ico'), 'new icon');
+  assert.equal(prepareRuntime({ ...f, platform }).executableReused, undefined);
+  assert.equal(finalizations, 2);
+  acceptRuntime({ ...f, platform });
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// later adapter');
+  assert.equal(prepareRuntime({ ...f, platform, force: true }).executableReused, undefined);
+  assert.equal(finalizations, 3);
+  acceptRuntime({ ...f, platform });
+  const sourceExe = path.join(f.source, 'Notion.exe');
+  fs.writeFileSync(sourceExe, 'changed executable');
+  const newer = new Date(Date.now() + 1000);
+  fs.utimesSync(sourceExe, newer, newer);
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// another adapter');
+  assert.equal(prepareRuntime({ ...f, platform }).executableReused, undefined);
+  assert.equal(finalizations, 4);
+  assert.equal(fs.readFileSync(executable, 'utf8'), 'changed executable branded 4');
+});
+
+test('Windows manual sync skips unchanged builds and reuses the executable for adapter changes', t => {
+  const f = fixture(t), src = path.join(f.sourceProject, 'src');
+  fs.mkdirSync(path.join(src, 'platform'));
+  fs.writeFileSync(path.join(src, 'app-icon.ico'), 'fixture icon');
+  fs.writeFileSync(path.join(src, 'platform/windows.cjs'), 'fixture Windows adapter');
+  fs.writeFileSync(path.join(src, 'platform/windows-icon.ps1'), 'fixture icon writer');
+  let finalizations = 0;
+  const platform = { ...f.platform, finalizeRuntime() { finalizations++; } };
+  build(f.source, '7.40.20');
+  prepareRuntime({ ...f, platform }); acceptRuntime({ ...f, platform });
+
+  const options = { ...f, platform, syncOriginal: true };
+  const marker = fs.readFileSync(path.join(f.root, 'prepared.json'));
+  assert.equal(prepareRuntime({ ...options, copy: () => assert.fail('unchanged runtime was copied') }).updateStatus, 'current');
+  assert.deepEqual(fs.readFileSync(path.join(f.root, 'prepared.json')), marker);
+  assert.equal(finalizations, 1);
+
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// updated adapter');
+  assert.equal(prepareRuntime(options).executableReused, true);
+  assert.equal(finalizations, 1);
+  acceptRuntime({ ...f, platform });
+
+  const originalExecutable = path.join(f.source, 'Notion.exe');
+  fs.writeFileSync(originalExecutable, 'changed executable');
+  const newer = new Date(Date.now() + 1000);
+  fs.utimesSync(originalExecutable, newer, newer);
+  assert.equal(prepareRuntime(options).updateStatus, 'prepared');
+  assert.equal(finalizations, 2);
+  assert.equal(fs.readFileSync(path.join(f.root, 'runtime/Notion.exe'), 'utf8'), 'changed executable');
+  acceptRuntime({ ...f, platform });
+  assert.equal(prepareRuntime(options).updateStatus, 'current');
+  assert.equal(finalizations, 2);
 });
 
 test('isolated runtimes omit the official installer feed so they cannot replace ordinary Notion shortcuts', t => {

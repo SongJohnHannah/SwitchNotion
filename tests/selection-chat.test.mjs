@@ -89,10 +89,10 @@ test('selection chat streams and follows up using only the literal text, transcr
   assert.equal((await call('send', '旧浮窗已关闭')).ok, false);
 });
 
-test('native handoff removes preset submission and cancels only an Ask AI popup', async () => {
+for (const exportAlias of ['r', 'n']) test(`native handoff handles CompletionsStore export alias ${exportAlias}`, async () => {
   const source = `const modules={304636(e,t,i){
     class o { state = {type:'closed'}; setState(state) { this.state = state; } invalidateLastUpdater() { this.invalidated = true; } }
-    class r {} let a=new o;(0,i(202146).exposeDebugValue)("CompletionsStore",a),i.d(t,{K:()=>r},{default:a})
+    class ${exportAlias} {} let a=new o;(0,i(202146).exposeDebugValue)("CompletionsStore",a),i.d(t,{K:()=>${exportAlias}},{default:a})
   }}; modules[304636](null, globalThis.exports, globalThis.load);`;
   const response = await adaptResponse(new Response(source.padEnd(2_150_000)), 'UISpacePermissionGroupToken-0123456789abcdef.js');
   assert.ok(response?.changed);
@@ -101,6 +101,7 @@ test('native handoff removes preset submission and cancels only an Ask AI popup'
   load.d = (out, _values, extra) => { out.store = extra.default; };
   vm.runInNewContext(await response.response.text(), { document, exports, load });
   const { store } = exports, { dataset } = document.documentElement;
+  assert.equal(dataset.notionSwitchSelectionChatReady, '1');
   const ordinary = { type: 'agentCompletionPopup', stage: 'initialPrompt', autoSubmit: true, pendingSkill: 'test' };
   store.setState(ordinary);
   assert.equal(store.state, ordinary);

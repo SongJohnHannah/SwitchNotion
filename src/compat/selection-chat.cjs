@@ -1,7 +1,8 @@
 const { Script } = require('node:vm');
 
 const start = 'notionSwitchSelectionChat';
-const storeAnchor = 'let a=new o;(0,i(202146).exposeDebugValue)("CompletionsStore",a),i.d(t,{K:()=>r},{default:a})';
+// The named export's minified alias does not affect the default store instance.
+const storeAnchor = /\blet a=new o;(?=\(0,i\(202146\)\.exposeDebugValue\)\("CompletionsStore",a\),i\.d\(t,\{K:\(\)=>[$A-Z_a-z][$\w]*\},\{default:a\}\))/g;
 // The wrapper reads the public prop directly. The minifier's local alias can change.
 const writerVariants = [
   { signature: /function (w)(\(e\)\{let a,\{completionState:[$\w]+\}=e,)/g, load: 't', react: 'i', jsx: 'd', layout: 'stable', wrapSurface: true, input: 602430 },
@@ -266,17 +267,20 @@ function SelectionChatShell({ token, load, react, jsx, layout, wrapSurface, inpu
   };
   const transcript = turns.length ? jsx('div', { ref: history, role: 'log', 'aria-live': 'off',
     'data-notion-switch-selection-chat-transcript': '',
-    style: { maxHeight: 'min(38vh, 300px)', boxSizing: 'border-box', padding: '12px 12px 12px 0', overflow: 'auto', userSelect: 'text' }, onScroll: event => {
+    style: { maxHeight: 'min(38vh, 300px)', boxSizing: 'border-box', padding: '12px 6px 12px 0', overflow: 'auto', userSelect: 'text' }, onScroll: event => {
       const pane = event.currentTarget;
       follow.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 32;
     }, children: jsx(load(4458).VP, { gap: 8, children: turns.flatMap((turn, index) => [
-      jsx('div', { style: { alignSelf: 'flex-end', maxWidth: '84%', borderRadius: 10, padding: '8px 12px',
+      jsx('div', { style: { alignSelf: 'flex-end', boxSizing: 'border-box', maxWidth: 'min(84%, calc(100% - 44px))', borderRadius: 10, padding: '8px 12px',
         background: 'color-mix(in srgb, currentColor 8%, transparent)' }, children: bodyText(turn.question) }, `question-${index}`),
       reply(turn, index)
     ]) }) }) : null;
-  const content = transcript || status || phase !== 'idle' ? jsx(load(4458).VP, { width: '100%', gap: 4, children: [
-    transcript, status ? jsx('div', { role: 'status', children: bodyText(status) }) : null, composer
-  ] }) : composer;
+  // Once the conversation opens, reclaim part of the native composer's side gutters.
+  const content = transcript || status || phase !== 'idle' ? jsx('div', {
+    style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0,
+      ...(transcript ? { width: 'calc(100% + 32px)', marginInline: '-24px -8px' } : { width: '100%' }) },
+    children: [transcript, status ? jsx('div', { role: 'status', children: bodyText(status) }) : null, composer]
+  }) : composer;
   const popup = jsx(load(369064).N, { capture: true, onEsc: close, onEnter: enterKeyBehavior === 'send' ? submit : undefined,
     debugName: 'SwitchNotionSelectionChat',
     children: jsx('div', { ref: host, 'data-notion-switch-selection-chat-host': token,
@@ -301,8 +305,8 @@ function wrap({ name, load, react, jsx, layout, wrapSurface, input }) {
 
 function adaptSelectionChatClient(source) {
   let output = source;
-  if (source.split(storeAnchor).length === 2 && source.includes('304636(e,t,i){')) {
-    output = output.replace(storeAnchor, storeAnchor.replace('let a=new o;', `let a=new o;(${installHandoff.toString()})(a);`));
+  if (source.includes('304636(e,t,i){') && [...source.matchAll(storeAnchor)].length === 1) {
+    output = output.replace(storeAnchor, match => `${match}(${installHandoff.toString()})(a);`);
   }
   for (const variant of writerVariants) {
     const matches = [...source.matchAll(variant.signature)];

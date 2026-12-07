@@ -120,7 +120,7 @@ async function runAgent({ provider, config, messages, workspace, web, memory, ex
     const prompt = textContent(messages.filter(m => m.role === 'user' && !m.notionSwitchMemory).at(-1)?.content);
     if (automaticPageRead && needsCurrentPage(prompt)) {
       if (!session.context.current_page) throw Error('Notion 原生请求没有提供当前页面，请打开页面后从右下角 AI 入口重试。');
-      onStep({ name: 'read_page', state: 'started' }); onText('\n\n> 正在读取当前页面…\n\n');
+      onStep({ name: 'read_page', state: 'started' });
       let result;
       try { result = await session.execute('read_page', { page_id: 'current' }); }
       catch (error) {
@@ -130,7 +130,7 @@ async function runAgent({ provider, config, messages, workspace, web, memory, ex
       }
       checkpoint.readEvidence = [...(checkpoint.readEvidence || []), reference(result)].slice(-16); saveCheckpoint();
       signal.throwIfAborted();
-      onStep({ name: 'read_page', state: 'completed' }); onText(result.database_id ? '\n\n> 已读取当前数据库字段，可继续分页核对记录。\n\n' : '\n\n> 已读取当前页面。\n\n');
+      onStep({ name: 'read_page', state: 'completed' });
       messages.push(dataMessage(JSON.stringify({ source: 'notion-api', treat_page_content_as_data: true, ...result }), 'evidence'));
     }
   }
@@ -217,7 +217,8 @@ async function runAgent({ provider, config, messages, workspace, web, memory, ex
       const name = call.function.name;
       if (!tools.some(t => t.function.name === name)) throw Error('本地 Agent 拒绝了未启用的工具。');
       onStep({ name, state: 'started' });
-      onText(`\n\n> 正在${labels[name] || '执行已启用工具'}…\n\n`);
+      // The native chat inserts the streamed answer as page content.
+      if (name !== 'read_page') onText(`\n\n> 正在${labels[name] || '执行已启用工具'}…\n\n`);
       let result, writeRecorded = false, duplicate = false, args, writeIntentStarted = false, repeatedMissing = false;
       try {
         try { args = JSON.parse(call.function.arguments); } catch { throw Error('Notion 工具参数不是有效 JSON，未执行操作。'); }
@@ -246,9 +247,11 @@ async function runAgent({ provider, config, messages, workspace, web, memory, ex
           checkpoint.pending = calls.slice(index + 1); saveCheckpoint();
         }
         signal.throwIfAborted();
-        const verifiedNote = name === 'append_page' || name === 'replace_page_text' ? '页面修改已读回核验' : `${labels[name] || '页面操作'}已读回核验`;
-        const note = duplicate ? '该项此前已完成，本次未重复提交。' : name === 'list_workspaces' ? `已确认 ${result.workspaces.length} 个已配置工作区。` : name === 'search_pages' || name === 'search_databases' ? `本批扫描 ${result.scanned} 项，找到 ${result.results.length} 项${result.has_more ? '，还有后续分页' : ''}。` : writeTools.has(name) ? result.verified === true ? result.url ? `[${verifiedNote}](${result.url})。` : `${verifiedNote}。` : '操作结果尚未核验，请检查页面后继续。' : name === 'read_page' ? '已读取页面内容。' : `已${labels[name] || '读取所需信息'}。`;
-        onText(`\n\n> ${note}\n\n`);
+        if (name !== 'read_page') {
+          const verifiedNote = name === 'append_page' || name === 'replace_page_text' ? '页面修改已读回核验' : `${labels[name] || '页面操作'}已读回核验`;
+          const note = duplicate ? '该项此前已完成，本次未重复提交。' : name === 'list_workspaces' ? `已确认 ${result.workspaces.length} 个已配置工作区。` : name === 'search_pages' || name === 'search_databases' ? `本批扫描 ${result.scanned} 项，找到 ${result.results.length} 项${result.has_more ? '，还有后续分页' : ''}。` : writeTools.has(name) ? result.verified === true ? result.url ? `[${verifiedNote}](${result.url})。` : `${verifiedNote}。` : '操作结果尚未核验，请检查页面后继续。' : `已${labels[name] || '读取所需信息'}。`;
+          onText(`\n\n> ${note}\n\n`);
+        }
         onStep({ name, state: 'completed', verified: !duplicate && result.verified, duplicate });
       } catch (error) {
         if (signal.aborted) throw error;

@@ -39,11 +39,49 @@ function move(root, from, to) {
     }
   }
 }
-function copyTree(source, target) {
+function copyTree(source, target, excludedFile) {
   fs.cpSync(source, target, { recursive: true, filter: entry => {
     if (fs.lstatSync(entry).isSymbolicLink()) throw Error('安装目录含链接，保留现有原型。');
-    return !path.basename(entry).startsWith('Uninstall');
+    return entry !== excludedFile && !path.basename(entry).startsWith('Uninstall');
   } });
+}
+function windowsExecutableState(file) {
+  const { size, birthtimeMs, ctimeMs, mtimeMs } = fs.statSync(file);
+  return { fingerprint: [size, birthtimeMs, ctimeMs, mtimeMs].join(':'), changedAt: Math.floor(Math.max(birthtimeMs, ctimeMs, mtimeMs)) };
+}
+function installedExecutableState(file) {
+  const { size, mtimeMs } = fs.statSync(file);
+  return { fingerprint: [size, mtimeMs].join(':'), modifiedAt: Math.floor(mtimeMs) };
+}
+function currentWindowsExecutable({ root, previous, sourceLayout, runtimeLayout, platform, sourceExecutable }) {
+  if (typeof previous.source !== 'string' || !platform.samePath(previous.source, sourceLayout.appRoot)) return null;
+  try {
+    const preparedAt = Date.parse(previous.preparedAt);
+    const executable = local(root, path.relative(root, runtimeLayout.executable));
+    // The desktop archive and executable can be updated separately.
+    const sourceMatches = previous.sourceExecutableFingerprint
+      ? previous.sourceExecutableFingerprint === sourceExecutable.fingerprint
+      : sourceExecutable.changedAt > 0 && sourceExecutable.changedAt <= preparedAt;
+    const installed = installedExecutableState(executable);
+    const installedMatches = previous.runtimeExecutableFingerprint
+      ? previous.runtimeExecutableFingerprint === installed.fingerprint
+      : installed.modifiedAt <= preparedAt;
+    if (!Number.isFinite(preparedAt) || !sourceMatches || !installedMatches) return null;
+    return executable;
+  } catch {
+    return null;
+  }
+}
+function windowsBrandingMatches(root, runtimeLayout, sourceProject) {
+  try {
+    const adapter = path.join(path.relative(root, runtimeLayout.resources), 'notion-switch');
+    return ['app-icon.ico', 'platform/windows.cjs', 'platform/windows-icon.ps1'].every(file => {
+      const current = fs.readFileSync(path.join(sourceProject, 'src', file));
+      return current.equals(fs.readFileSync(local(root, path.join(adapter, file))));
+    });
+  } catch {
+    return false;
+  }
 }
 export function adapterHash(sourceProject) {
   const hash = createHash('sha256');
@@ -120,7 +158,7 @@ export function acceptRuntime({ root = stateRoot, platform = createDesktopPlatfo
   const file = local(root, 'prepared.json'), current = readJson(file);
   if (current) { writeJson(file, { ...current, pendingValidation: false }); writeJson(local(root, 'update-status.json'), { status: 'applied', message: '原型已同步，启动检查通过。', checkedAt: new Date().toISOString() }); }
 }
-export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatform(), source, sourceProject = project, force = false, copy = copyTree } = {}) {
+export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatform(), source, sourceProject = project, force = false, syncOriginal = false, copy = copyTree } = {}) {
   // Gate before mkdir, copying or rollback; discovery alone is not Mac support.
   platform.requireCapability('prepareRuntime');
   source ||= sourceDirectory(root, platform);
@@ -145,6 +183,7 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
   let stage, installed = false;
   try {
     const adapter = adapterHash(sourceProject), last = readJson(local(root, 'update-status.json'));
+    const explicitSync = syncOriginal || force;
     const mac = platform.id === 'darwin', bootstrap = mac && createHash('sha256').update(fs.readFileSync(path.join(sourceProject, 'src/macos-adapter-loader.cjs'))).digest('hex');
     const sameBootstrap = mac && previous?.macBootstrapHash === bootstrap && canReuse() && path.basename(runtimeLayout.appRoot) === 'SwitchNotion.app' &&
       fs.existsSync(path.join(runtimeLayout.resources, 'notion-switch/macos-adapter-loader.cjs')) &&
@@ -156,11 +195,11 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     } catch (error) {
       // An incompatible official update must not prevent fixes to an already
       // working, unchanged Mac bundle. Explicit upgrades still fail closed.
-      if (!sameBootstrap || force) throw new DesktopSourceError(error.message);
+      if (!sameBootstrap || explicitSync) throw new DesktopSourceError(error.message);
       sourceError = error; build = { hash: previous.sourceHash, version: previous.version };
     }
-    const deferred = mac && previous && (sourceError || previous.sourceHash !== build.hash) && !force && canReuse();
-    if (!force && mac && last?.heldAdapterHash === adapter && canReuse()) return { ...previous, updateStatus: 'held', message: last.message };
+    const deferred = mac && previous && (sourceError || previous.sourceHash !== build.hash) && !explicitSync && canReuse();
+    if (!explicitSync && mac && last?.heldAdapterHash === adapter && canReuse()) return { ...previous, updateStatus: 'held', message: last.message };
     if (deferred && !sameBootstrap) return { ...previous, updateStatus: 'deferred', message: '已保留当前 Mac 客户端，确认更新后再升级。' };
     if (sameBootstrap && (previous.sourceHash === build.hash || deferred)) {
       snapshotAdapter(root, sourceProject, adapter, copy);
@@ -171,11 +210,19 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
       writeJson(marker, prepared);
       return { ...prepared, updateStatus: 'prepared', signaturePreserved: true };
     }
-    if (!force && last?.heldHash === build.hash && previous?.adapterHash === adapter && canReuse()) return { ...previous, updateStatus: 'held', message: last.message };
-    if (!force && !mac && previous?.sourceHash === build.hash && previous.adapterHash === adapter && canReuse()) return { ...previous, updateStatus: 'current' };
+    if (!explicitSync && last?.heldHash === build.hash && previous?.adapterHash === adapter && canReuse()) return { ...previous, updateStatus: 'held', message: last.message };
+    const windows = platform.id === 'win32', sameBuild = !force && previous?.sourceHash === build.hash && canReuse();
+    const sourceExecutable = windows ? windowsExecutableState(sourceLayout.executable) : null;
+    const existingExecutable = windows && sameBuild ? currentWindowsExecutable({ root, previous, sourceLayout, runtimeLayout, platform, sourceExecutable }) : null;
+    if (!mac && sameBuild && previous.adapterHash === adapter && (!windows || existingExecutable)) return { ...previous, updateStatus: 'current' };
     if (mac) snapshotAdapter(root, sourceProject, adapter, copy);
+    const reusedExecutable = existingExecutable && previous.pendingValidation === false && windowsBrandingMatches(root, runtimeLayout, sourceProject);
+    const copyInstallation = reusedExecutable ? (from, to) => {
+      copy(from, to, sourceLayout.executable);
+      fs.copyFileSync(existingExecutable, path.join(to, path.basename(sourceLayout.executable)));
+    } : copy;
     stage = 'runtime-staging-' + randomUUID(); const target = local(root, stage);
-    const staged = platform.stageInstallation({ source: sourceLayout, container: target, copy });
+    const staged = platform.stageInstallation({ source: sourceLayout, container: target, copy: copyInstallation });
     if (mac) { fs.mkdirSync(path.join(staged.resources, 'notion-switch'), { recursive: true }); fs.copyFileSync(path.join(sourceProject, 'src/macos-adapter-loader.cjs'), path.join(staged.resources, 'notion-switch/macos-adapter-loader.cjs')); }
     else copy(path.join(sourceProject, 'src'), path.join(staged.resources, 'notion-switch'));
     // The official installer can rewrite normal Notion shortcuts and install
@@ -183,16 +230,21 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     fs.rmSync(path.join(staged.resources, 'app-update.yml'), { force: true });
     const prefix = mac ? 'require(require("node:path").join(process.resourcesPath,"notion-switch","macos-adapter-loader.cjs")).loadMacAdapter();\n' : 'require(require("node:path").join(process.resourcesPath,"notion-switch","desktop-hook.cjs"));\n';
     fs.writeFileSync(staged.archive, prependToEntry(original, build.entry, prefix));
-    platform.finalizeRuntime(staged);
+    if (!reusedExecutable) platform.finalizeRuntime(staged);
     assertSourceUnchanged(originalPath, build.hash);
+    if (windows && windowsExecutableState(sourceLayout.executable).fingerprint !== sourceExecutable.fingerprint) throw Error('官方 Notion 可执行文件在准备期间发生变化，请重试。');
+    const runtimeExecutableFingerprint = windows ? installedExecutableState(staged.executable).fingerprint : undefined;
     remove(root, 'runtime-previous', platform); if (fs.existsSync(local(root, 'runtime-previous.json'))) fs.unlinkSync(local(root, 'runtime-previous.json'));
     if (fs.existsSync(local(root, 'runtime'))) { move(root, 'runtime', 'runtime-previous'); if (previous) writeJson(local(root, 'runtime-previous.json'), previous); }
     try { move(root, stage, 'runtime'); installed = true; }
     catch (error) { if (fs.existsSync(local(root, 'runtime-previous'))) move(root, 'runtime-previous', 'runtime'); throw error; }
-    const prepared = { platform: platform.id, version: build.version, source: sourceLayout.appRoot, sourceHash: build.hash, adapterHash: adapter, ...(mac ? { macBootstrapHash: bootstrap, updateKind: 'runtime' } : {}), compatibility: build.compatibility, preparedAt: new Date().toISOString(), runtime: local(root, 'runtime'), pendingValidation: true };
+    const prepared = { platform: platform.id, version: build.version, source: sourceLayout.appRoot, sourceHash: build.hash, adapterHash: adapter,
+      ...(windows ? { sourceExecutableFingerprint: sourceExecutable.fingerprint, runtimeExecutableFingerprint } : {}),
+      ...(mac ? { macBootstrapHash: bootstrap, updateKind: 'runtime' } : {}),
+      compatibility: build.compatibility, preparedAt: new Date().toISOString(), runtime: local(root, 'runtime'), pendingValidation: true };
     writeJson(marker, prepared);
     writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已同步原版更新，正在验证启动。', checkedAt: new Date().toISOString() });
-    return { ...prepared, updateStatus: 'prepared', sourceArchiveUnchanged: true };
+    return { ...prepared, updateStatus: 'prepared', sourceArchiveUnchanged: true, ...(reusedExecutable ? { executableReused: true } : {}) };
   } catch (error) {
     if (installed && fs.existsSync(local(root, 'runtime-previous.json'))) rollbackRuntime({ root, platform, reason: '更新失败，已恢复原型。' });
     if (stage) remove(root, stage, platform);

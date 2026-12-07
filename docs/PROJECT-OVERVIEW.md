@@ -80,7 +80,7 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/
 | --- | --- | --- |
 | 更新 Switch Notion | 获取 GitHub `main` 新代码，检查、测试并接入 | 有更新或本地代码待接入时重启 |
 | 检查更新 | 刷新本机官方版本、隔离副本、网页适配状态及历史结果 | 不重启 |
-| 同步原版 Notion 并重启 | 用本机官方 Notion 重新准备隔离副本，接入当前本地代码 | 成功准备后重启并打开配置 |
+| 同步原版 Notion 并重启 | 检查本机官方 Notion 和适配代码，按变化更新隔离副本 | 检查启动后打开配置 |
 | 恢复上一个版本 | 恢复上一份运行副本或适配组件 | 有备份时恢复并重启 |
 
 ### 更新 Switch Notion
@@ -97,7 +97,9 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/
 
 ### 同步原版 Notion 并重启
 
-`update.apply` → 兼容与任务检查 → `update-helper.mjs update` 等待退出 → `start-desktop.mjs` → `prepareRuntime(force=true)` → 备份并准备隔离副本 → 启动检查。
+`update.apply` → 兼容与任务检查 → `update-helper.mjs update` 等待退出 → `start-desktop.mjs` → `prepareRuntime({ syncOriginal: true })` → 按变化更新隔离副本 → 启动检查。
+
+Windows 正常启动和手动同步都优先复用现有隔离副本。只有适配代码变化时，可复用上次通过启动检查的 `Notion.exe`，条件是官方可执行文件和图标相关文件均保持一致。手动同步也可重试回退过的版本。
 
 版本以本机已安装的官方 Notion 为准。官方客户端已升级且兼容时，隔离副本可跟随升级；官方版本没变时，同步可能保持相同版本号。这个操作不下载新版官方客户端、不拉取 GitHub 代码，也不编译启动器。准备或启动失败时保留或尝试恢复可用副本。
 

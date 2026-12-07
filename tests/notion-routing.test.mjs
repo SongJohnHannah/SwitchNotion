@@ -191,6 +191,26 @@ test('native summary and continuation read the latest page and workspace without
   assert.equal(nativeContext({ spaceId: W1, threadContext: { currentBlockId: 'https://www.notion.so/' + A } }).page_id, null);
 });
 
+test('native chat page reads keep progress out of the insertable answer', async t => {
+  const f = fixture(t), readSteps = [];
+  const markdown = '## 页面总结\n\n> 保留正文里的引用。';
+  const provider = { config: () => ({ mode: 'deepseek' }), async* generate({ messages, onToolCalls }) {
+    if (messages.at(-1).role === 'tool') { yield markdown; return; }
+    onToolCalls([{ id: 'read-current', type: 'function', function: { name: 'read_page', arguments: JSON.stringify({ page_id: 'current' }) } }]);
+  } };
+  const agent = new AgentMock({ provider, workspace: f.router, log(event) {
+    if (event.type === 'agent-tool-step' && event.name === 'read_page') readSteps.push(event.state);
+  } });
+  const input = { threadId: 'page-read-progress', spaceId: W1, threadContext: { currentBlockId: A }, content: [{ type: 'text', text: '总结当前页面' }] };
+  agent.create(input);
+  await waitFor(agent);
+  assert.equal(agent.status().completed, 1);
+  assert.deepEqual(readSteps, ['started', 'completed', 'started', 'completed']);
+  const transcript = await agent.transcript(input).json();
+  const answer = transcript.patches.find(p => p.entity.kind === 'assistant_message').entity;
+  assert.deepEqual(answer.content, [{ type: 'text', text: markdown }]);
+});
+
 test('legacy credentials migrate into one verified configuration and only imported key files are cleared', async t => {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.root, registryName), JSON.stringify({ version: 1, connections: f.profiles.map((p, i) => ({ workspaceId: p.workspaceId, name: p.name, apiKeyFile: 'legacy-' + i + '.txt', readOnly: i === 1 })) }));

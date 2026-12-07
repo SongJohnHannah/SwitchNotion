@@ -90,7 +90,7 @@ test('Mac official upgrades require an explicit update while adapter fixes still
   fs.writeFileSync(f.hook, '// fix against the installed Mac runtime');
   const fixed = prepareRuntime(f); assert.equal(fixed.version, '7.40.20'); assert.equal(fixed.signaturePreserved, true); acceptRuntime(f);
   assert.deepEqual(bundleBytes(f.resourcesPath), signed); assert.equal(f.signingCalls(), 1);
-  const upgraded = prepareRuntime({ ...f, force: true }); assert.equal(upgraded.version, '7.40.21'); assert.equal(f.signingCalls(), 2); acceptRuntime(f);
+  const upgraded = prepareRuntime({ ...f, syncOriginal: true }); assert.equal(upgraded.version, '7.40.21'); assert.equal(f.signingCalls(), 2); acceptRuntime(f);
   rollbackRuntime(f); assert.equal(adapter.resolveMacAdapter(f).includes(fixed.adapterHash), true); assert.deepEqual(bundleBytes(f.resourcesPath), signed);
 });
 test('Mac loader and updater reject altered snapshots, links, invalid roots and version pointers before loading any code', t => {
