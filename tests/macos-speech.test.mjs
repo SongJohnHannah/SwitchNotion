@@ -17,8 +17,9 @@ const cached = name => new URL('../research/.public-assets/' + name, import.meta
 const skip = Object.values(assets).some(name => !fs.existsSync(cached(name))) && 'Optional public Mac meeting fixtures unavailable';
 const client = inputMode => ({ version: 1, inputMode, audio: manifest.modules['328616'].hash,
   connection: manifest.modules['697264'].hash, recording: manifest.modules['372201'].hash });
-const updatedAssets = { audio: '17521-4e338ade55822728.js', connection: '17048-1ac218cdbeb1238e.js', recording: '89269-5af00bd01227f837.js' };
-const skipUpdated = Object.values(updatedAssets).some(name => !fs.existsSync(cached(name))) && 'Optional current public meeting fixtures unavailable';
+const updatedTransport = { audio: '17521-4e338ade55822728.js', connection: '17048-1ac218cdbeb1238e.js' };
+const updatedRecorders = ['89269-5af00bd01227f837.js', '92257-1d629f04e12e0658.js'];
+const missingFixture = names => names.some(name => !fs.existsSync(cached(name))) && 'Optional current public meeting fixtures unavailable';
 
 test('page-local readiness accepts only reviewed roles and the current input mode', () => {
   const stamp = client('meeting');
@@ -131,7 +132,9 @@ test('a reviewed page-local handshake cannot fall back to the older adapter when
   await assert.rejects(adaptResponse(new Response(modified), assets.audio, options), /Changed Mac speech module/);
 });
 
-test('current audio, connection and recorder get a local recording token and require their matching encoder', { skip: skipUpdated }, async t => {
+for (const recording of updatedRecorders) test(`${recording} gets a local recording token and requires its matching encoder`,
+  { skip: missingFixture([...Object.values(updatedTransport), recording]) }, async t => {
+  const updatedAssets = { ...updatedTransport, recording };
   const proof = { version: 1, inputMode: 'meeting' };
   for (const [kind, name] of Object.entries(updatedAssets)) {
     const source = fs.readFileSync(cached(name), 'utf8');
@@ -159,8 +162,7 @@ test('current audio, connection and recorder get a local recording token and req
   await assert.rejects(adaptResponse(new Response(changed), updatedAssets.recording, options), /Changed Mac speech module/);
 });
 
-test('current recorder delegates detached stops and still flushes the active meeting', { skip: skipUpdated }, async () => {
-  const name = updatedAssets.recording;
+for (const name of updatedRecorders) test(`${name} delegates detached stops and still flushes the active meeting`, { skip: missingFixture([name]) }, async () => {
   const { response } = await adaptResponse(new Response(fs.readFileSync(cached(name), 'utf8')), name, options);
   const output = await response.text();
   const events = [], state = {
@@ -195,9 +197,9 @@ test('current recorder delegates detached stops and still flushes the active mee
   assert.deepEqual(events, ['detached', 'capture', 'indicator-cleared', 'queue', 'drain', 'active']);
 });
 
-test('the current native stop wrapper releases capture and drains all tail samples on consecutive recordings', { skip }, async () => {
-  const source = adaptMacSpeech(fs.readFileSync(cached(assets.recording), 'utf8'), assets.recording, options);
-  const ast = parse(source, { ecmaVersion: 2024 }), module = ast.body[1].expression.arguments[0].elements[1].properties.find(node => node.key.value === 372201);
+for (const [name, moduleId] of [[assets.recording, 372201], ...updatedRecorders.map(name => [name, 329462])]) test(`${name} releases capture and drains all tail samples on consecutive recordings`, { skip: missingFixture([name]) }, async () => {
+  const source = adaptMacSpeech(fs.readFileSync(cached(name), 'utf8'), name, options);
+  const ast = parse(source, { ecmaVersion: 2024 }), module = ast.body[1].expression.arguments[0].elements[1].properties.find(node => node.key.value === moduleId);
   const native = source.slice(module.start, module.end), alias = /\b([A-Za-z_$][\w$]*)=\(\)=>i\(585823\)/.exec(native)[1];
   const recorder = module.value.body.body.find(node => node.type === 'ClassDeclaration' && node.body.body.some(method => method.key?.name === 'stopDictation'));
   const method = recorder.body.body.find(node => node.key?.name === 'stopDictation');

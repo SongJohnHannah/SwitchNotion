@@ -223,6 +223,32 @@ test('malformed audio is rejected before reaching the GPU worker', async t => {
   c.send('audioData', 'bad', { blockId: B, spaceId: W, base64Audio: 'invalid audio' });
   await c.wait(m => event(m)?.requestId === 'bad' && event(m)?.status === 'error'); assert.equal(f.calls.length, 0);
 });
+test('meeting capture clips Float32 peaks without losing the frame and still rejects non-finite samples', async t => {
+  const saved = [], transcribed = [];
+  const session = new sessions.MeetingAudioSession({
+    provider: { transcribe: async ({ pcm }) => { transcribed.push(pcm); return '录音峰值测试'; } },
+    emit() {},
+    recordingFactory: () => ({ write: ({ pcm }) => saved.push(pcm), finish: async () => {}, abort() {} })
+  });
+  t.after(() => session.close());
+  await session.handle({ type: '/api/v1/transcriptionInfo', requestId: 'context', rootBlockId: B, spaceId: W });
+  const pcm = audioFrame(1, .25);
+  pcm.writeFloatLE(1.2, 0);
+  pcm.writeFloatLE(-1.5, 4);
+  const packet = { type: '/api/v1/audioData', requestId: 'audio', blockId: B, spaceId: W };
+  await session.handle({ ...packet, base64Audio: pcm.toString('base64') });
+  for (const sample of [NaN, Infinity, -Infinity]) {
+    pcm.writeFloatLE(sample, 0);
+    await assert.rejects(session.handle({ ...packet, requestId: 'invalid', base64Audio: pcm.toString('base64') }), /音频采样格式无效/);
+  }
+  await session.handle({ type: '/api/v1/drainTranscription', requestId: 'drain' });
+  assert.equal(saved.length, 1);
+  assert.equal(transcribed.length, 1);
+  for (const frame of [saved[0], transcribed[0]]) {
+    assert.equal(frame.length, pcm.length);
+    assert.deepEqual([frame.readFloatLE(0), frame.readFloatLE(4), frame.readFloatLE(8)], [1, -1, .25]);
+  }
+});
 test('silence is finalized as ignore rather than an empty Notion paragraph', async () => {
   const events = []; let writes = 0;
   const session = new sessions.MeetingAudioSession({ provider: { transcribe: async () => '' }, emit: value => events.push(value), onTranscript: () => writes++ });

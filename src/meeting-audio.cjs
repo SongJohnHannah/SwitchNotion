@@ -57,7 +57,13 @@ class MeetingAudioSession {
       if (typeof input.base64Audio !== 'string' || input.base64Audio.length > Math.ceil(FRAME_LIMIT / 3) * 4 || !/^[A-Za-z\d+/]+={0,2}$/.test(input.base64Audio)) throw Error('音频帧格式无效。');
       const bytes = Buffer.from(input.base64Audio, 'base64');
       if (!bytes.length || bytes.length > FRAME_LIMIT || bytes.length % 4 || bytes.toString('base64') !== input.base64Audio) throw Error('音频帧格式无效。');
-      for (let i = 0; i < bytes.length; i += 4) { const n = bytes.readFloatLE(i); if (!Number.isFinite(n) || Math.abs(n) > 1.01) throw Error('音频采样格式无效。'); }
+      // Float32 capture can overshoot full scale. Keep the rest of the frame
+      // and clip peaks before sending samples to the recorder or transcriber.
+      for (let i = 0; i < bytes.length; i += 4) {
+        const sample = bytes.readFloatLE(i);
+        if (!Number.isFinite(sample)) throw Error('音频采样格式无效。');
+        if (sample > 1 || sample < -1) bytes.writeFloatLE(Math.sign(sample), i);
+      }
       const source = input.audioSource || 'microphone'; if (!['microphone', 'system_audio'].includes(source)) throw Error('音频来源无效。');
       if ((this.inputMode === 'microphone' && source === 'system_audio') || (this.inputMode === 'system' && source === 'microphone')) return {};
       const buffered = [...this.sources.values()].reduce((sum, state) => sum + state.segmenter.bytes, 0);

@@ -15,7 +15,10 @@
     "329462": {
       "kind": "recording",
       "hash": "26aaef7ae71496ea2209baea5ff59aa69eefa23879a422c6f86058552cf86b29",
-      "additionalHashes": ["1d03f911a58034522bb9d1a5abfd07e863fa6518a7b08afb9f5844eaffff7113"],
+      "additionalHashes": [
+        "1d03f911a58034522bb9d1a5abfd07e863fa6518a7b08afb9f5844eaffff7113",
+        "b7f701664bc7b3a2e17598cfc2824d0bd993ae2fa69cc8c9709a5741fd46cf0e"
+      ],
       "encoderHash": "2a87cce3b13bf3296bdf52891095ac5bcb0a2caba52001dc3ec2670b24126356",
       "detachedStop": true
     }
