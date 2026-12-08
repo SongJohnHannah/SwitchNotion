@@ -1,9 +1,24 @@
 {
   "review": "2026-11-01: preserve call-detection telemetry, capture permissions, session ownership and finite drain deadlines; patch only the reviewed module bodies.",
   "modules": {
-    "328616": { "kind": "audio", "hash": "2c512d87d65969684f713de5002eb8ade82f8cdba60db1a702f5293e0d88eca8" },
-    "697264": { "kind": "connection", "hash": "858cb7eee1d5334707f03c0eb506b5e246d83c1d13df44d2bb8d6161d6cc308a" },
-    "372201": { "kind": "recording", "hash": "0823edf98547597da297adf94ba4c003ffea892639c0a6286f3f00e59ca2e625" }
+    "328616": {
+      "kind": "audio",
+      "hash": "2c512d87d65969684f713de5002eb8ade82f8cdba60db1a702f5293e0d88eca8",
+      "additionalHashes": ["9a8c6fa0854ef6a433fc6bfd1c16933c8e4a70c3219d4bd8d8b27d4f77605efc"]
+    },
+    "697264": {
+      "kind": "connection",
+      "hash": "858cb7eee1d5334707f03c0eb506b5e246d83c1d13df44d2bb8d6161d6cc308a",
+      "additionalHashes": ["006f130440490d395f09d2e6ed8d286184b8950661402f36dc655916d8d9deff"]
+    },
+    "372201": { "kind": "recording", "hash": "0823edf98547597da297adf94ba4c003ffea892639c0a6286f3f00e59ca2e625" },
+    "329462": {
+      "kind": "recording",
+      "hash": "26aaef7ae71496ea2209baea5ff59aa69eefa23879a422c6f86058552cf86b29",
+      "additionalHashes": ["1d03f911a58034522bb9d1a5abfd07e863fa6518a7b08afb9f5844eaffff7113"],
+      "encoderHash": "2a87cce3b13bf3296bdf52891095ac5bcb0a2caba52001dc3ec2670b24126356",
+      "detachedStop": true
+    }
   },
   "encoder": { "id": "392719", "hash": "2ea9587a084365c5ed8e352153db3af19c841105de782c33ec83a863f8a5c89f" }
 }

@@ -1,10 +1,11 @@
 const { modules } = require('../compat/macos-speech-reviewed.json');
 const roles = ['audio', 'connection', 'recording'];
+const reviewedSpeechHash = (record, hash) => !!record && (record.hash === hash || record.additionalHashes?.includes(hash) === true);
 function verifiedClient(value, inputMode) {
   if (typeof value !== 'string' || value.length > 512) return false;
   let client; try { client = JSON.parse(value); } catch { return false; }
   return client?.version === 1 && ['meeting', 'microphone', 'system'].includes(inputMode) && client.inputMode === inputMode &&
-    Object.keys(client).length === 5 && roles.every(kind => Object.values(modules).some(record => record.kind === kind && record.hash === client[kind]));
+    Object.keys(client).length === 5 && roles.every(kind => Object.values(modules).some(record => record.kind === kind && reviewedSpeechHash(record, client[kind])));
 }
 
 // Embedded into the reviewed connection module. Readiness lives in this
@@ -32,4 +33,4 @@ async function requestSpeechToken(environment, request) {
   } else if (typeof document !== 'undefined') document.getElementById('notion-switch-speech-error')?.remove();
   return result;
 }
-module.exports = { verifiedClient, requestSpeechToken };
+module.exports = { verifiedClient, requestSpeechToken, reviewedSpeechHash };

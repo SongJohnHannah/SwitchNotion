@@ -15,7 +15,10 @@ const options = { localSpeechEnabled: true, audioEndpoint: 'http://127.0.0.1:321
 const assets = { audio: '17521-131dcaeec5afd619.js', connection: '17048-5703c16bce2711ca.js', recording: '89269-dd1c58e7a46febaf.js' };
 const cached = name => new URL('../research/.public-assets/' + name, import.meta.url);
 const skip = Object.values(assets).some(name => !fs.existsSync(cached(name))) && 'Optional public Mac meeting fixtures unavailable';
-const client = inputMode => ({ version: 1, inputMode, ...Object.fromEntries(Object.values(manifest.modules).map(record => [record.kind, record.hash])) });
+const client = inputMode => ({ version: 1, inputMode, audio: manifest.modules['328616'].hash,
+  connection: manifest.modules['697264'].hash, recording: manifest.modules['372201'].hash });
+const updatedAssets = { audio: '17521-4e338ade55822728.js', connection: '17048-1ac218cdbeb1238e.js', recording: '89269-5af00bd01227f837.js' };
+const skipUpdated = Object.values(updatedAssets).some(name => !fs.existsSync(cached(name))) && 'Optional current public meeting fixtures unavailable';
 
 test('page-local readiness accepts only reviewed roles and the current input mode', () => {
   const stamp = client('meeting');
@@ -126,6 +129,70 @@ test('a reviewed page-local handshake cannot fall back to the older adapter when
   const modified = source.slice(0, end) + ',' + manifest.encoder.id + '(e,t,i){return "changed-encoder"}' + source.slice(end);
   new vm.Script(modified);
   await assert.rejects(adaptResponse(new Response(modified), assets.audio, options), /Changed Mac speech module/);
+});
+
+test('current audio, connection and recorder get a local recording token and require their matching encoder', { skip: skipUpdated }, async t => {
+  const proof = { version: 1, inputMode: 'meeting' };
+  for (const [kind, name] of Object.entries(updatedAssets)) {
+    const source = fs.readFileSync(cached(name), 'utf8');
+    const { response } = await adaptResponse(new Response(source), name, options);
+    const output = await response.text();
+    const stamp = new RegExp('\\)\\.' + kind + '="([a-f0-9]{64})"').exec(output)?.[1];
+    const module = speechModules(source).find(module => manifest.modules[module.id]?.kind === kind);
+    assert.equal(stamp, createHash('sha256').update(module.source).digest('hex'));
+    proof[kind] = stamp;
+  }
+  assert.equal(verifiedClient(JSON.stringify(proof), 'meeting'), true);
+  assert.equal(verifiedClient(JSON.stringify({ ...proof, recording: 'f'.repeat(64) }), 'meeting'), false);
+  const speech = { enabled: true, inputMode: 'meeting', provider: { runtime: {}, probe: async () => {} } };
+  const service = new NativeSpeech({ speech });
+  t.after(() => service.close());
+  const requestToken = vm.runInNewContext('(' + requestSpeechToken.toString() + ')', { __notionSwitchSpeechClient: proof });
+  const result = await requestToken({ api: { async callApi(request) {
+    const data = await service.token({ client: request.headers['x-notion-switch-speech-client'] });
+    return { type: 'success', data };
+  } } }, {});
+  assert.match(result.data.accessToken, /^[a-f\d]{64}$/);
+  const source = fs.readFileSync(cached(updatedAssets.recording), 'utf8');
+  const encoder = speechModules(source).find(module => module.id === manifest.encoder.id);
+  const changed = source.slice(0, encoder.start) + encoder.source.replace('{', '{;') + source.slice(encoder.end);
+  await assert.rejects(adaptResponse(new Response(changed), updatedAssets.recording, options), /Changed Mac speech module/);
+});
+
+test('current recorder delegates detached stops and still flushes the active meeting', { skip: skipUpdated }, async () => {
+  const name = updatedAssets.recording;
+  const { response } = await adaptResponse(new Response(fs.readFileSync(cached(name), 'utf8')), name, options);
+  const output = await response.text();
+  const events = [], state = {
+    state: { rootBlock: { id: 'active' }, audioRecorder: { stop: () => events.push('capture') } },
+    setState(value) { this.state = value; }
+  };
+  const module = speechModules(output).find(item => item.id === '329462').source;
+  const store = /\b([A-Za-z_$][\w$]*)=\(\)=>i\(585823\)/.exec(module)[1];
+  const start = module.indexOf('static stopDictation(e){'), end = module.indexOf('static stopDictationAfterLocalFlush(e){', start);
+  assert.ok(start >= 0 && end > start);
+  const actions = vm.runInNewContext('(class {' + module.slice(start, end) + '})', {
+    [store]: () => ({ Ay: state, nK: block => block.id === 'detached' }),
+    i(id) {
+      if (id === 697264) return { H1: () => 'owner', Tg: async owner => { assert.equal(owner, 'owner'); events.push('drain'); } };
+      if (id === 216735) return { $g: () => assert.fail('No audio tail in this fixture') };
+      if (id === 392719) return { c9: () => events.push('indicator-cleared') };
+      assert.fail('Unexpected native import ' + id);
+    },
+    setTimeout, clearTimeout
+  });
+  const completion = { revisionDrain: Promise.resolve(), startBarrier: Promise.resolve() };
+  Object.assign(actions, {
+    stopDictationAfterLocalFlush(input) { events.push(input.forBlock.id); return completion; },
+    sessionOwnership: { getCurrentGeneration: () => 1, isCurrentGeneration: () => true },
+    audioEncoderQueue: { afterFlush: async () => events.push('queue') },
+    audioBuffer: [], sourceAudioBuffers: {}, resetAudioBuffers() {}
+  });
+  assert.equal(actions.stopDictation({ forBlock: { id: 'detached' } }), completion);
+  assert.deepEqual(events, ['detached']);
+  assert.equal(state.state.rootBlock.id, 'active');
+  await actions.stopDictation({ forBlock: { id: 'active' } }).revisionDrain;
+  assert.deepEqual(events, ['detached', 'capture', 'indicator-cleared', 'queue', 'drain', 'active']);
 });
 
 test('the current native stop wrapper releases capture and drains all tail samples on consecutive recordings', { skip }, async () => {

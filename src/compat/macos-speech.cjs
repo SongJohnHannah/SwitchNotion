@@ -2,10 +2,10 @@ const { createHash } = require('node:crypto');
 const { parse } = require('./parser.cjs');
 const { modules: reviewed, encoder } = require('./macos-speech-reviewed.json');
 const { adaptRecordingClient } = require('../speech/client.cjs');
-const { requestSpeechToken } = require('../speech/client-state.cjs');
+const { requestSpeechToken, reviewedSpeechHash } = require('../speech/client-state.cjs');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const isMacSpeechCandidate = source => typeof source === 'string' &&
-  (/[,{]\s*372201\s*\(/.test(source) || /[,{]\s*(?:328616|697264)\s*\(/.test(source) && source.includes('(211589)'));
+  (/[,{]\s*(?:372201|329462)\s*\(/.test(source) || /[,{]\s*(?:328616|697264)\s*\(/.test(source) && source.includes('(211589)'));
 
 function speechModules(source) {
   if (typeof source !== 'string' || source.length > 2 * 1024 * 1024) throw Error('Unreviewed Mac speech script');
@@ -40,18 +40,27 @@ function once(source, before, after) {
 function reviewedModules(source) {
   const modules = speechModules(source), targets = modules.filter(module => reviewed[module.id]);
   if (!targets.length) throw Error('Unreviewed Mac speech module');
-  for (const module of modules) if (digest(module.source) !== (reviewed[module.id]?.hash || encoder.hash)) throw Error('Changed Mac speech module behavior');
-  return { modules, targets };
+  const recorders = targets.filter(module => reviewed[module.id].kind === 'recording');
+  if (recorders.length > 1) throw Error('Ambiguous Mac speech recorder');
+  const expectedEncoder = reviewed[recorders[0]?.id]?.encoderHash;
+  const bundledEncoder = modules.find(module => module.id === encoder.id);
+  if (expectedEncoder && !bundledEncoder || bundledEncoder && digest(bundledEncoder.source) !== (expectedEncoder || encoder.hash))
+    throw Error('Changed Mac speech module behavior');
+  return targets.map(module => {
+    const hash = digest(module.source);
+    if (!reviewedSpeechHash(reviewed[module.id], hash)) throw Error('Changed Mac speech module behavior');
+    return { ...module, hash };
+  });
 }
 function hasReviewedSpeechModule(source, asset) {
   if (!/^\d+-[a-f\d]{16}\.js$/.test(asset) || !isMacSpeechCandidate(source)) return false;
   // Select the strict adapter once a known role matches. It must still reject
   // changed companion roles/encoders instead of downgrading to a legacy path.
-  try { return speechModules(source).some(module => reviewed[module.id]?.hash === digest(module.source)); } catch { return false; }
+  try { return speechModules(source).some(module => reviewedSpeechHash(reviewed[module.id], digest(module.source))); } catch { return false; }
 }
 function adaptMacSpeech(source, asset, options = {}) {
   if (!/^\d+-[a-f\d]{16}\.js$/.test(asset) || !isMacSpeechCandidate(source, asset)) throw Error('Unreviewed Mac speech asset');
-  const { targets } = reviewedModules(source);
+  const targets = reviewedModules(source);
   if (!options.localSpeechEnabled) {
     for (const module of targets) options.onAdaptation?.({ moduleId: module.id, kind: reviewed[module.id].kind, mode: 'reviewed' });
     return source;
@@ -65,12 +74,12 @@ function adaptMacSpeech(source, asset, options = {}) {
       if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw Error('Expected local audio endpoint');
       output = once(output, 'let l=`${o}?${u.toString()}`;', 'let l=' + JSON.stringify(url.origin) + '+"?"+u.toString();');
     }
-    if (record.kind === 'recording') output = adaptRecordingClient(output, '89269-', { inputMode, gateModuleId: 211589, transportModuleId: 697264 });
+    if (record.kind === 'recording') output = adaptRecordingClient(output, '89269-', { inputMode, gateModuleId: 211589, transportModuleId: 697264, detachedStop: record.detachedStop });
     if (record.kind === 'connection') output = once(output, 'e.api.callApi({eventName:"getAudioProcessorAuthToken",environment:e,data:{}})',
       '(' + requestSpeechToken.toString() + ')(e,{eventName:"getAudioProcessorAuthToken",environment:e,data:{}})');
     // Preserve module-level strict mode before inserting renderer-local state.
     const first = module.body.body[0], offset = (first?.directive ? first.end : module.body.start + 1) - module.start;
-    const register = `(globalThis.__notionSwitchSpeechClient??={}).${record.kind}=${JSON.stringify(record.hash)};` +
+    const register = `(globalThis.__notionSwitchSpeechClient??={}).${record.kind}=${JSON.stringify(module.hash)};` +
       (record.kind === 'recording' ? `globalThis.__notionSwitchSpeechClient.inputMode=${JSON.stringify(inputMode)};` : '');
     output = output.slice(0, offset) + register + output.slice(offset);
     return { ...module, output };

@@ -66,7 +66,7 @@ function adaptTranscriptParagraphs(source) {
   return source.replace(boundary, () => String.raw`/([。！？]+[”’」』）】]*|[.?!]+["'’”)\]]*(?=\s|\p{Script=Han}))\s*/u`)
     .replace(attachesPunctuation, String.raw`/^(?:[。！？]+[”’」』）】]*|[.?!]+["'’”)\]]*)$/u.test(i)`);
 }
-function adaptRecordingClient(source, asset, { inputMode = 'meeting', gateModuleId = 218744, transportModuleId = 241978 } = {}) {
+function adaptRecordingClient(source, asset, { inputMode = 'meeting', gateModuleId = 218744, transportModuleId = 241978, detachedStop = false } = {}) {
   if (!['microphone', 'system', 'meeting'].includes(inputMode)) throw Error('Invalid local recording input mode');
   if (asset.startsWith('17048-')) {
     return source;
@@ -81,8 +81,13 @@ function adaptRecordingClient(source, asset, { inputMode = 'meeting', gateModule
   // alias by its exact module import rather than assuming the old name "y".
   const stores = [...source.matchAll(/\b([A-Za-z_$][\w$]*)=\(\)=>i\(585823\)/g)];
   if (stores.length !== 1) throw Error('Unsupported native recording store');
+  const store = stores[0][1];
+  const detached = `void 0!==e.forBlock&&(0,${store}().nK)(e.forBlock)`;
+  if (detachedStop && source.split(`if(${detached}){`).length !== 2) throw Error('Unsupported native recording stop scope');
+  // A stop targeting a detached note must retain Notion's drain behavior without stopping the active capture.
+  const checkScope = detachedStop ? `if(${detached})return this.stopDictationAfterLocalFlush(e);` : '';
   const entry = 'static stopDictation(e){';
-  const wrapper = entry + 'return (' + stopWithAudioFlush.toString() + ')(this,e,{state:' + stores[0][1] + '().Ay,transport:i(' + transportModuleId + '),send:i(216735).$g,encode:i(392719).Rk,captureStopped:()=>i(392719).c9({isCapturingAudio:!1}),language:()=>"auto"})}static stopDictationAfterLocalFlush(e){';
+  const wrapper = entry + checkScope + 'return (' + stopWithAudioFlush.toString() + ')(this,e,{state:' + store + '().Ay,transport:i(' + transportModuleId + '),send:i(216735).$g,encode:i(392719).Rk,captureStopped:()=>i(392719).c9({isCapturingAudio:!1}),language:()=>"auto"})}static stopDictationAfterLocalFlush(e){';
   return adaptTranscriptParagraphs(replaceOnce(source, entry, wrapper));
 }
 module.exports = { adaptRecordingClient, adaptTranscriptParagraphs, stopWithAudioFlush };
