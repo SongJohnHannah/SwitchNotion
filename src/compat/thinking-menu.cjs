@@ -68,6 +68,47 @@ const appThread = 'agent_service_model_switching_during_chat';
 const conversationPicker = /children:\(0,\w+\.jsx\)\(n\(133735\)\.VK,\{modelPickerUpsell:e\.modelPickerUpsell,/g;
 const modelMenu = 'keyPrefix:"revamped-model-picker",providerGroups:';
 const providerMenu = /return\{providerSections:\w+&&\w+\.length>0\?\[\{key:`\$\{\w+\}-other-models`,render:e=>\(0,(\w+)\.jsx\)\((\w+)\(83743\)\.A,\{\.\.\.e,topBorder:!0\}\),items:\[\{key:`\$\{\w+\}-other-models-trigger`,render:\(e,t\)=>\(0,\1\.jsx\)\((\w+(?:\(\d+\)\.\w+)?),/g;
+const conversationLayouts = [
+  {
+    props: 'modelPickerRevampEnabled:tG&&t6,onSelectAuto:nC,onSelect:nj',
+    scope: 't6?[ea.currentUser.id]:void 0',
+    dependencies: '[ne,tH,t$,nM,nT,ep,nm,tm,td,',
+    scopeDependencies: 'ea.currentUser.id'
+  },
+  {
+    props: 'modelPickerRevampEnabled:t$&&t4,onSelectAuto:nj,onSelect:nI',
+    scope: 't4?[ea.currentUser.id,X,Z]:void 0',
+    dependencies: '[t6,tN,tW,nC,n_,eu,np,tg,ts,',
+    scopeDependencies: 'ea.currentUser.id,X,Z'
+  },
+  {
+    props: 'modelPickerRevampEnabled:tR&&tz,onSelectAuto:t8,onSelect:t9',
+    scope: 'tz&&!e2&&!te?[ee.currentUser.id,Y,X]:void 0',
+    dependencies: '[tT,nt,nn,eo,tJ,eK,tj,tE,t5,',
+    scopeDependencies: 'ee.currentUser.id,Y,X,te'
+  }
+];
+const modelMenuLayouts = [
+  {
+    group: 'et,chatGptTokenSharing:v,', bindings: ['f', 'c', 'O', 'M'],
+    composer: {
+      props: 'children:(0,a.jsx)(p,{modelPickerUpsell:eZ,modelPickerTrialModels:e5,',
+      scope: '!el?[M.currentUser.id]:void 0',
+      dependencies: '[e9,e5,eQ,ed,e7,eu,S,s,J,k,el,w,e0,ec,u,m,e8,y,oo,ot,eZ]',
+      scopeDependencies: 'M.currentUser.id'
+    }
+  },
+  {
+    group: 'ei,chatGptTokenSharing:v,', bindings: ['f', 'c', 'O', 'M'],
+    composer: {
+      props: 'children:(0,a.jsx)(p,{modelPickerUpsell:eJ,modelPickerTrialModels:e7,',
+      scope: '!es?[M.currentUser.id,b,Q]:void 0',
+      dependencies: '[e9,e7,eZ,en,e1,ec,_,n,J,k,es,w,eQ,ed,u,m,e2,y,oe,oo,eJ]',
+      scopeDependencies: 'M.currentUser.id,b,Q'
+    }
+  },
+  { group: 'eo,chatGptTokenSharing:p,', bindings: ['b', 'u', 'T', 'h'] }
+];
 function replaceOnce(source, anchor, value) {
   const matches = typeof anchor === 'string' ? source.split(anchor).length - 1 : [...source.matchAll(anchor)].length;
   if (matches !== 1) throw Error('Unrecognized thinking menu integration point');
@@ -81,26 +122,25 @@ function isThinkingCandidate(source) {
 }
 
 function adaptConversationPicker(source) {
-  let result = replaceOnce(source, conversationPicker, '$&notionSwitchThinking:e.notionSwitchThinking,');
-  const current = source.includes('modelPickerRevampEnabled:t$&&t4,onSelectAuto:nj,onSelect:nI');
-  const props = current ? 'modelPickerRevampEnabled:t$&&t4,onSelectAuto:nj,onSelect:nI' : 'modelPickerRevampEnabled:tR&&tz,onSelectAuto:t8,onSelect:t9';
-  const scope = current ? 't4?[ea.currentUser.id,X,Z]:void 0' : 'tz&&!e2&&!te?[ee.currentUser.id,Y,X]:void 0';
-  const dependencies = current ? '[t6,tN,tW,nC,n_,eu,np,tg,ts,' : '[tT,nt,nn,eo,tJ,eK,tj,tE,t5,';
-  result = replaceOnce(result, props, `$&,notionSwitchThinking:${scope}`);
-  const scopeDependencies = current ? 'ea.currentUser.id,X,Z' : 'ee.currentUser.id,Y,X,te';
-  return replaceOnce(result, dependencies, `[${scopeDependencies},${dependencies.slice(1)}`);
+  const layout = conversationLayouts.find(({ props }) => source.includes(props));
+  if (!layout) return source;
+  const result = replaceOnce(source, conversationPicker, '$&notionSwitchThinking:e.notionSwitchThinking,');
+  const { props, scope, dependencies, scopeDependencies } = layout;
+  return replaceOnce(replaceOnce(result, props, `$&,notionSwitchThinking:${scope}`),
+    dependencies, `[${scopeDependencies},${dependencies.slice(1)}`);
 }
 
 function adaptModelMenu(source) {
-  const current = source.includes('keyPrefix:"revamped-model-picker",providerGroups:ei,chatGptTokenSharing:v,');
+  const layout = modelMenuLayouts.find(({ group }) => source.includes(modelMenu + group));
+  if (!layout) return source;
   const modelIds = JSON.stringify(models.map(model => model.nativeId));
-  const group = current ? 'providerGroups:ei,chatGptTokenSharing:v,' : 'providerGroups:eo,chatGptTokenSharing:p,';
-  const [disabled, available, intl, popup] = current ? ['f', 'c', 'O', 'M'] : ['b', 'u', 'T', 'h'];
-  let result = replaceOnce(source, 'keyPrefix:"revamped-model-picker",' + group,
+  const [disabled, available, intl, popup] = layout.bindings;
+  let result = replaceOnce(source, modelMenu + layout.group,
     `$&notionSwitchThinking:!${disabled}&&e.notionSwitchThinking&&${available}.some(model=>${modelIds}.includes(model.model))?{scope:e.notionSwitchThinking,locale:${intl}.locale,close:()=>${popup}.close()}:void 0,`);
-  if (current) {
-    result = replaceOnce(result, 'children:(0,a.jsx)(p,{modelPickerUpsell:eJ,modelPickerTrialModels:e7,', '$&notionSwitchThinking:!es?[M.currentUser.id,b,Q]:void 0,');
-    result = replaceOnce(result, '[e9,e7,eZ,en,e1,ec,_,n,J,k,es,w,eQ,ed,u,m,e2,y,oe,oo,eJ]', '[M.currentUser.id,b,Q,e9,e7,eZ,en,e1,ec,_,n,J,k,es,w,eQ,ed,u,m,e2,y,oe,oo,eJ]');
+  if (layout.composer) {
+    const { props, scope, dependencies, scopeDependencies } = layout.composer;
+    result = replaceOnce(result, props, `$&notionSwitchThinking:${scope},`);
+    result = replaceOnce(result, dependencies, `[${scopeDependencies},${dependencies.slice(1)}`);
   }
   return result;
 }
