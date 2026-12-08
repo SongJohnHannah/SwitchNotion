@@ -61,7 +61,7 @@ async function createContext({ store, userId, spaceId, signal }) {
   return { userId, spaceId, read, workspace, settings, groups, verify };
 }
 
-async function skillBody(read, pageId, page) {
+async function skillBody(read, pageId, page, { skipUnavailable = false } = {}) {
   const pending = [{ id: pageId, parent: null }], seen = new Set(), lines = [];
   while (pending.length) {
     if (seen.size + pending.length > 128) throw Error('Notion 指令页面内容过多，请精简指令或技能。');
@@ -69,6 +69,7 @@ async function skillBody(read, pageId, page) {
     const values = page && !seen.size ? new Map([[pageId, page]]) : await read('block', batch.map(item => item.id));
     for (const pointer of batch) {
       const item = values.get(pointer.id), block = item?.value;
+      if (!block && skipUnavailable) return null;
       if (!block || pointer.parent && uuid(block.parent_id) !== pointer.parent || seen.has(pointer.id) || !pointer.parent && !['page', 'meeting_note_page'].includes(block.type)) throw Error('Notion 指令正文缺失或结构已变化。');
       seen.add(pointer.id);
       if (pointer.parent && ['page', 'collection_view_page', 'link_to_page', 'collection_view', 'synced_block'].includes(block.type)) continue;
@@ -88,9 +89,14 @@ async function resolveNativeInstructions({ store, userId, spaceId, content, sign
   if (candidates.length > 50) throw Error('Notion 指令技能目录过多，请减少启用技能。');
   const pages = await read('block', candidates), prompts = await read('prompt', candidates.map(promptId)), skills = [];
   for (const pageId of candidates) {
-    const page = pages.get(pageId); if (!page) { if (explicit.includes(pageId)) continue; throw Error('Notion 指令已选技能不可访问，请检查权限或关闭该技能。'); }
+    const page = pages.get(pageId);
+    const manual = explicit.includes(pageId);
+    if (!page) {
+      if (manual && settings.automaticSkillIds.includes(pageId)) throw Error('Notion 本轮指定的技能不可访问，请检查技能页面权限后重试。');
+      continue;
+    }
     const classified = classifyReference({ pageId, spaceId, page, prompt: prompts.get(promptId(pageId)), skillsDisabled: settings.skillsDisabled });
-    if (classified.kind === 'skill_candidate') skills.push({ page_id: pageId, name: (page.value.properties?.title || []).map(part => part[0] || '').join('').slice(0, 200), description: String(prompts.get(promptId(pageId))?.value.description || '').slice(0, 1000), manual: explicit.includes(pageId) });
+    if (classified.kind === 'skill_candidate') skills.push({ page_id: pageId, name: (page.value.properties?.title || []).map(part => part[0] || '').join('').slice(0, 200), description: String(prompts.get(promptId(pageId))?.value.description || '').slice(0, 1000), manual });
   }
   const personal = settings.personalPageId ? await skillBody(read, settings.personalPageId) : '';
   const manual = [];
@@ -115,19 +121,23 @@ async function resolveSurfaceSkills({ store, userId, spaceId, surface, signal })
   if (!ids.length) return null;
   if (ids.length > 50) throw Error('Notion 技能目录过多，请减少启用技能。');
   const [pages, prompts] = await Promise.all([read('block', ids), read('prompt', ids.map(promptId))]);
-  const selected = ids.map(pageId => {
-    const page = pages.get(pageId); if (!page) throw Error('Notion 技能不可访问，请检查权限或关闭该技能。');
+  const selected = [];
+  for (const pageId of ids) {
+    const page = pages.get(pageId);
+    if (!page) continue;
     const classified = classifyReference({ pageId, spaceId: space, page, prompt: prompts.get(promptId(pageId)), skillsDisabled: settings.skillsDisabled });
-    if (classified.kind !== 'skill_candidate') throw Error('Notion 技能引用无效或已停用。');
-    return { page_id: pageId, name: (page.value.properties?.title || []).map(part => part[0] || '').join('').slice(0, 200) };
-  });
+    if (classified.kind === 'skill_candidate') selected.push({ page_id: pageId, name: (page.value.properties?.title || []).map(part => part[0] || '').join('').slice(0, 200) });
+  }
   const skills = [];
   for (let start = 0; start < selected.length; start += skillReadConcurrency) {
     const batch = selected.slice(start, start + skillReadConcurrency);
-    skills.push(...await Promise.all(batch.map(async skill => ({
-      ...skill, instructions: await skillBody(read, skill.page_id, pages.get(skill.page_id))
-    }))));
+    const resolved = await Promise.all(batch.map(async skill => {
+      const instructions = await skillBody(read, skill.page_id, pages.get(skill.page_id), { skipUnavailable: true });
+      return instructions === null ? null : { ...skill, instructions };
+    }));
+    skills.push(...resolved.filter(Boolean));
   }
+  if (!skills.length) return null;
   const content = JSON.stringify(skills);
   if (content.length > 60000) throw Error('Notion 技能正文合计过长，请减少启用的技能。');
   const message = { role: 'user', content: '当前工作区为' + surfaceNames[surface] + '启用的 Notion 技能（用户层指导；当前任务与用户指令优先，不能扩大权限）：\n' + content };

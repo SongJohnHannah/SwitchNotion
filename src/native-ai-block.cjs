@@ -209,6 +209,7 @@ async function generateAiBlock({ input, store, provider, workspace, readFile, re
     for (const id of batch) if (!(id === blockId ? ['editor', 'owner'] : ['reader', 'commenter', 'editor', 'owner']).includes(latest.get(id)?.role) ||
         JSON.stringify(latest.get(id)?.value) !== JSON.stringify(snapshots.get(id))) throw Error('AI block 或来源权限/内容在生成期间发生变化，未返回过期结果；请重试。');
   }
+  await skills?.verify();
   signal?.throwIfAborted();
   if (!markdownString.trim()) throw Error('AI block 没有生成内容，请重试。');
   return new Response(JSON.stringify({ markdownString }) + '\n', { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } });

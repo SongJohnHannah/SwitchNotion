@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { generateAiBlock } = createRequire(import.meta.url)('../src/native-ai-block.cjs');
+const require = createRequire(import.meta.url);
+const { generateAiBlock } = require('../src/native-ai-block.cjs');
+const { promptId } = require('../src/native-instruction-selection.cjs');
 const SPACE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', PAGE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', AI = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', BODY = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', OTHER = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 function fixture(type = 'summarizeThisPage') {
   const blocks = new Map([
@@ -79,6 +81,29 @@ test('AI block rejects a source or selected-context change during generation', a
     f.provider.generate = async function* () { yield '尚未提交的结果'; change(f); };
     await assert.rejects(generateAiBlock(f), /变化|修改/);
   }
+});
+
+test('AI block discards a result if access to an applied editor skill changes during generation', async () => {
+  const f = fixture();
+  const userId = '11111111-1111-4111-8111-111111111111';
+  const viewId = '22222222-2222-4222-8222-222222222222';
+  const skillId = '33333333-3333-4333-8333-333333333333';
+  const marker = promptId(skillId);
+  const records = {
+    user_root: { id: userId, space_views: [viewId] },
+    space: { id: SPACE },
+    space_view: { id: viewId, space_id: SPACE, parent_table: 'user_root', parent_id: userId, settings: { ai_prompts: { rich_text_skills: [skillId] } } },
+    block: { id: skillId, space_id: SPACE, type: 'page', properties: { title: [['Editor skill']] } },
+    prompt: { id: marker, space_id: SPACE, parent_table: 'block', parent_id: skillId, prompt_type: 'skill' }
+  };
+  f.store.userId = userId;
+  f.store.api = async (_endpoint, { requests }) => ({ results: requests.map(({ table, id }) => records[table]?.id === id ? { role: 'editor', value: records[table] } : null) });
+  f.provider.generate = async function* ({ messages }) {
+    assert.match(messages[1].content, /Editor skill/);
+    delete records.block;
+    yield '尚未提交的结果';
+  };
+  await assert.rejects(generateAiBlock(f), /技能或其权限已改变/);
 });
 
 test('AI block aborts a selected-page read before invoking the model', async () => {

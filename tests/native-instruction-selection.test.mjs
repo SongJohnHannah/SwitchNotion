@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url), selection = require('../src/native-instruction-selection.cjs'), { parse } = require('../src/compat/parser.cjs');
+const { resolveNativeInstructions, resolveSurfaceSkills } = require('../src/native-instructions.cjs');
 const id = n => 'a1111111-aaaa-4aaa-8aaa-' + String(n).padStart(12, '0');
 const entry = value => ({ role: 'editor', value });
 function fixture() {
@@ -12,6 +13,71 @@ function fixture() {
       settings: { agent_personalization_settings: { name: '合成助手', context_page_id: id(4) }, ai_prompts: { installed_skill_page_ids: [id(5)], selected_skill_page_ids: [id(6)] } } }),
     workspace: entry({ id: id(2), settings: {} }) };
 }
+
+function resolverFixture(references = []) {
+  const { userId, spaceId, root, view, workspace } = fixture();
+  const page = (pageId, title) => entry({ id: pageId, space_id: spaceId, type: 'page', properties: { title: [[title]] } });
+  const skillPromptId = selection.promptId(id(5));
+  const records = {
+    user_root: { [userId]: root },
+    space: { [spaceId]: workspace },
+    space_view: { [view.value.id]: view },
+    block: { [id(4)]: page(id(4), 'Personal instructions'), [id(5)]: page(id(5), 'Readable skill') },
+    prompt: { [skillPromptId]: entry({ id: skillPromptId, space_id: spaceId, parent_table: 'block', parent_id: id(5), prompt_type: 'skill' }) }
+  };
+  const store = { userId, spaceId, async api(name, { requests }) {
+    assert.equal(name, 'getRecordValues');
+    return { results: requests.map(({ table, id }) => records[table][id] ?? null) };
+  } };
+  const content = [{ type: 'text', text: [['Question', references.map(pageId => ['p', pageId, spaceId])]] }];
+  return { records, resolve: () => resolveNativeInstructions({ store, userId, spaceId, content }),
+    resolveSurface: surface => resolveSurfaceSkills({ store, userId, spaceId, surface }) };
+}
+
+test('an unavailable automatic skill does not block the sidebar or enter its skill catalog', async () => {
+  const { resolve, records } = resolverFixture();
+  const guidance = await resolve();
+  assert.deepEqual(guidance.definitions[0].function.parameters.properties.page_id.enum, [id(5)]);
+  assert.match(guidance.message.content, /Personal instructions/);
+  assert.equal((await guidance.execute('use_notion_skill', { page_id: id(5) })).instructions, 'Readable skill');
+  await assert.rejects(guidance.execute('use_notion_skill', { page_id: id(6) }), /不属于当前目录/);
+  await guidance.verify();
+  records.block[id(5)].role = 'none';
+  await assert.rejects(guidance.verify(), /权限已改变/);
+});
+
+test('an explicit reference to an unavailable selected skill reports a permission error', async () => {
+  const { resolve } = resolverFixture([id(6)]);
+  await assert.rejects(resolve(), /本轮指定的技能不可访问/);
+});
+
+test('unavailable ordinary references stay out of skill guidance and personal instructions are still required', async () => {
+  const { resolve, records } = resolverFixture([id(7)]);
+  const guidance = await resolve();
+  assert.deepEqual(guidance.definitions[0].function.parameters.properties.page_id.enum, [id(5)]);
+  records.block[id(4)].role = 'none';
+  await assert.rejects(resolve(), /指令正文缺失/);
+});
+
+test('editor and meeting skills ignore unavailable pages and removed markers', async () => {
+  const { resolveSurface, records } = resolverFixture();
+  const aiPrompts = records.space_view[id(3)].value.settings.ai_prompts;
+  records.block[id(7)] = entry({ id: id(7), space_id: id(2), type: 'page' });
+  for (const [surface, key] of [['editor', 'rich_text_skills'], ['during_meeting', 'during_meeting_notes_skill_page_ids'], ['after_meeting', 'after_meeting_notes_skill_page_ids']]) {
+    aiPrompts[key] = [id(6), id(7), id(5)];
+    const guidance = await resolveSurface(surface);
+    assert.deepEqual(guidance.skills, [{ page_id: id(5), name: 'Readable skill' }]);
+    await guidance.verify();
+  }
+});
+
+test('an optional skill with a missing body is omitted while explicitly invoked skills still require the full body', async () => {
+  const { resolve, resolveSurface, records } = resolverFixture([id(5)]);
+  records.space_view[id(3)].value.settings.ai_prompts.rich_text_skills = [id(5)];
+  records.block[id(5)].value.content = [id(8)];
+  assert.equal(await resolveSurface('editor'), null);
+  await assert.rejects(resolve(), /指令正文缺失/);
+});
 
 test('selection resolves only the current account/workspace records and carries IDs rather than page content', () => {
   const f = fixture(), result = selection.selectInstructionSettings(f);
