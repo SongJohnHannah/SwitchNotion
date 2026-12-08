@@ -39,8 +39,6 @@ test('the local queue wrapper preserves ordinary server responses and starts pro
 test('Autofill compatibility rejects changed code instead of partially patching a new protocol', () => {
   assert.throws(() => adaptAutofill('"use strict";changed();', assetName), /Unreviewed/);
 });
-const sample = new URL('../research/.public-assets/' + assetName, import.meta.url);
-
 test('view capture freezes the originating context and fails closed when the effective query is unavailable', () => {
   const query = { loader: { filter: { transient: true } } }, view = { id: 'synthetic-view', getType: () => 'table',
     getVersion: () => 1, getRawQuery: () => ({}), getFormat: () => ({}) };
@@ -49,17 +47,20 @@ test('view capture freezes the originating context and fails closed when the eff
   assert.equal(captureViewSnapshot({ collectionViewStore: () => view }), null);
   assert.equal(captureViewSnapshot({ collectionViewStore: () => { throw Error('unavailable'); } }), null);
 });
-test('reviewed native Autofill producer enqueues locally and receives progress without original task subscriptions', { skip: !fs.existsSync(sample) && 'Reviewed public frontend sample is not installed' }, async () => {
-  const source = fs.readFileSync(sample, 'utf8'), adapted = adaptAutofill(source, assetName);
-  new vm.Script(adapted); assert.throws(() => adaptAutofill(source + '\n', assetName), /Unreviewed/);
-  const begin = adapted.indexOf('async function b(e)'), end = adapted.indexOf('async function k(e)', begin), f = fixture(), notifications = [];
-  const run = vm.runInNewContext('(' + adapted.slice(begin, end) + ')', { r: f.requireNative, setTimeout, clearTimeout, Date, Symbol, Map });
-  const result = await run({ environment: f.environment, spaceId, request: { type: 'blockFill' }, onStatus: value => notifications.push(value) });
-  assert.equal(result.success, true); assert.equal(notifications[0].groupId, jobId);
-  const symbol = Symbol.for('notion-switch-autofill-pollers-v1');
-  // The producer has returned queued run IDs before its asynchronous poll.
-  assert.equal(f.updates.length, 0);
-  for (let n = 0; n < 20 && f.updates.at(-1)?.value.success !== 1; n++) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(f.updates.at(-1).value.success, 1); assert.equal(f.calls[0], 'triggerAgentOverCollection');
-  void symbol;
-});
+for (const name of [assetName, '57590-b9abd9803aa10809.js']) {
+  const sample = new URL('../research/.public-assets/' + name, import.meta.url);
+  test(`${name} Autofill producer enqueues locally and receives progress without original task subscriptions`, { skip: !fs.existsSync(sample) && 'Reviewed public frontend sample is not installed' }, async () => {
+    const source = fs.readFileSync(sample, 'utf8'), adapted = adaptAutofill(source, name);
+    new vm.Script(adapted); assert.throws(() => adaptAutofill(source + '\n', name), /Unreviewed/);
+    const begin = adapted.indexOf('async function b(e)'), end = adapted.indexOf('async function k(e)', begin), f = fixture(), notifications = [];
+    const run = vm.runInNewContext('(' + adapted.slice(begin, end) + ')', { r: f.requireNative, setTimeout, clearTimeout, Date, Symbol, Map });
+    const result = await run({ environment: f.environment, spaceId, request: { type: 'blockFill' }, onStatus: value => notifications.push(value) });
+    assert.equal(result.success, true); assert.equal(notifications[0].groupId, jobId);
+    const symbol = Symbol.for('notion-switch-autofill-pollers-v1');
+    // The producer has returned queued run IDs before its asynchronous poll.
+    assert.equal(f.updates.length, 0);
+    for (let n = 0; n < 20 && f.updates.at(-1)?.value.success !== 1; n++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(f.updates.at(-1).value.success, 1); assert.equal(f.calls[0], 'triggerAgentOverCollection');
+    void symbol;
+  });
+}

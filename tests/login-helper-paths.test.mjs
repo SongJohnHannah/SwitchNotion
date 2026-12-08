@@ -8,18 +8,19 @@ import login from '../src/login-state.cjs';
 import platforms from '../src/platform/index.cjs';
 
 const project = path.resolve(import.meta.dirname, '..');
-function fixture(t) {
+function fixture(t, { mockMacNode = false } = {}) {
   const parent = path.join(project, '.notion-switch'); fs.mkdirSync(parent, { recursive: true });
   const root = fs.mkdtempSync(path.join(parent, 'test-login-paths-'));
   t.after(() => { assert.equal(path.dirname(root), parent); fs.rmSync(root, { recursive: true, force: true }); });
-  const node = process.execPath;
+  const node = mockMacNode ? path.join(root, 'node') : process.execPath;
+  if (mockMacNode) fs.writeFileSync(node, 'fixture executable');
   fs.writeFileSync(path.join(root, 'launcher.local.json'), JSON.stringify({ nodeExecutable: node, projectDirectory: project }));
   const platform = platforms.createDesktopPlatform({ id: 'win32', arch: 'x64' });
   return { root, node, platform };
 }
 
 for (const id of ['win32', 'darwin']) test(`${id} login helpers use the recorded project for a separate state directory`, async t => {
-  const f = fixture(t), calls = [];
+  const f = fixture(t, { mockMacNode: id === 'darwin' }), calls = [];
   f.platform = platforms.createDesktopPlatform({ id, arch: id === 'darwin' ? 'arm64' : 'x64' });
   const service = new login.LoginService({ ...f, execFileImpl(exe, args, options, callback) {
     calls.push({ exe, args, options }); callback(null, JSON.stringify({ ok: true, result: { sourceAvailable: false } }));

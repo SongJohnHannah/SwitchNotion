@@ -7,7 +7,9 @@ const reviewed = new Map([
   ['390857956053ace5c09b2f9c65ace352363d3244126a8f5a61a2b9c1dd997abb', { converter: 296328, subscriber: 'cK' }],
   ['f578c989a7e27f8edb0ef487f9e627e7f29108ff1f925e1fa1dd46d84bd74bbf', { converter: 296328, subscriber: 'cK' }],
   ['6843d0c2b77c8659c620236d5999061549dd54a863a6985f45f8b44de3996424', { converter: 296328, subscriber: 'cK' }],
-  ['acc053555a9a22b8ff195850c30aedb65a98ce90659744e9336e6a58884289f3', { converter: 296328, subscriber: 'subscribeToTaskOutput' }]
+  ['acc053555a9a22b8ff195850c30aedb65a98ce90659744e9336e6a58884289f3', { converter: 296328, subscriber: 'subscribeToTaskOutput' }],
+  // The attachment consumer is byte-identical in the repacked chunk.
+  ['f1f3de56f8e100ace4f9c69b116f4e7eb034202799466cfae7c5b3e456365686', { converter: 296328, subscriber: 'subscribeToTaskOutput' }]
 ]);
 const isInlineDocumentAsset = value => /^51103-[a-f\d]{16}\.js$/.test(value);
 const isInlineDocumentCandidate = (source, asset) => isInlineDocumentAsset(asset) || /[,{]\s*175529\s*\(/.test(source);

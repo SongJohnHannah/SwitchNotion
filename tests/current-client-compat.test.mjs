@@ -15,11 +15,17 @@ const entries = [
   ['availability', '95271-3b930ea252348c71.js', 'workspaceRestriction:g', 'workspaceRestriction:undefined'],
   ['availability', '95271-adf135991da29369.js', 'workspaceRestriction:g', 'workspaceRestriction:undefined'],
   ['autofill', '57590-1ff6559994fff905.js', 'subscribeToTaskOutput', 'subscribeToTaskOutputChanged'],
-  ['attachments', '51103-2e3dc6cde9c9f009.js', 'processAgentAttachment', 'processAgentAttachmentChanged']
+  ['attachments', '51103-2e3dc6cde9c9f009.js', 'processAgentAttachment', 'processAgentAttachmentChanged'],
+  ['audio', '17521-4e338ade55822728.js', 'audio_processor_client_config_com', 'audio_processor_client_config_changed', true],
+  ['connection', '17048-1ac218cdbeb1238e.js', 'watchdog_ms:3e4', 'watchdog_ms:3e5', true],
+  ['autofill', '57590-b9abd9803aa10809.js', 'triggerLiteAgentAutofill', 'triggerLiteAgentAutofillChanged', true],
+  ['attachments', '51103-7883bc21c255152b.js', 'processAgentAttachment', 'processAgentAttachmentChanged', true],
+  ['recording', '89269-5af00bd01227f837.js', 'this.deadlineAtMs=e.clock.now()+12e3', 'this.deadlineAtMs=e.clock.now()+120e3'],
+  ['recording', '89269-8527342c524c455f.js', 'this.deadlineAtMs=e.clock.now()+12e3', 'this.deadlineAtMs=e.clock.now()+120e3']
 ];
 const options = { localSpeechEnabled: true, audioEndpoint: 'http://127.0.0.1:32123', inputMode: 'microphone' };
 
-for (const platform of ['win32', 'darwin']) for (const [kind, asset, anchor, replacement] of entries) {
+for (const platform of ['win32', 'darwin']) for (const [kind, asset, anchor, replacement, changedOnSuccess = kind !== 'connection'] of entries) {
   const file = new URL('../research/.public-assets/' + asset, import.meta.url);
   test(`${platform} production dispatch supports the current ${kind} script and rejects changed behavior`,
     fs.existsSync(file) ? {} : { skip: 'Official public client fixture is not distributed.' }, async () => {
@@ -29,8 +35,8 @@ for (const platform of ['win32', 'darwin']) for (const [kind, asset, anchor, rep
       } });
       assert.ok(result); assert.ok(result.kinds.includes(kind));
       const patched = await result.response.text(); new vm.Script(patched);
-      if (kind === 'connection') assert.equal(patched, source);
-      else assert.notEqual(patched, source);
+      assert.equal(patched !== source, changedOnSuccess);
+      if (kind === 'connection' && changedOnSuccess) assert.match(patched, /x-notion-switch-speech-client/);
       if (kind === 'audio') assert.ok(patched.includes(options.audioEndpoint));
       if (kind === 'recording') {
         assert.match(patched, /includeSystemAudio:!1/); assert.match(patched, /stopDictationAfterLocalFlush/);

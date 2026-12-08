@@ -16,27 +16,30 @@ test('local metadata rejects malformed results and ordinary server responses kee
   assert.throws(() => adaptInlineDocuments('"use strict";changed();', assetName), /Unreviewed/);
 });
 
-test('reviewed native consumer completes local metadata without opening a hosted task and leaves images unchanged', { skip: !fs.existsSync(sample) && 'Reviewed attachment frontend sample is not installed' }, async () => {
-  const source = fs.readFileSync(sample, 'utf8'), output = adaptInlineDocuments(source, assetName);
-  new vm.Script(output); assert.throws(() => adaptInlineDocuments(source + '\n', assetName), /Unreviewed/);
-  const begin = output.indexOf('async function c(e)'), end = output.indexOf('},209468(', begin);
-  assert.ok(begin > 0 && end > begin);
-  let subscriptions = 0, received;
-  const nativeRequire = value => {
-    if (value === 917398) return { tX: args => ({ originalFileUrl: args.originalFileUrl, fileName: args.fileName, contentType: args.result.contentType, metadata: args.result.stepMetadata }) };
-    if (value === 80279) return { Q: { success: data => ({ success: true, data }), fail: data => ({ success: false, data }) } };
-    if (value === 655696) return { cK: async () => { subscriptions++; return { value: { result: { type: 'success', data: marker.notionSwitchDocument.result } } }; }, W$: () => true };
-    if (value === 324497) return { A: error => ({ message: error.message }) };
-    assert.fail('Unexpected native import ' + value);
-  };
-  const run = vm.runInNewContext('(' + output.slice(begin, end) + ')', { a: nativeRequire, l: {}, n: 'user_upload', URL, location: { origin } });
-  const environment = { api: { callCellCompatibleApi: async request => { received = request; return { type: 'success', data: request.data.url === url ? marker : { outputKey: 'ordinary-task', spaceId: 'synthetic-space' } }; } } };
-  const args = { environment, taskArgs: { url }, fileName: '合成 PDF.pdf', originalFileUrl: url, threadPointer: { id: 'synthetic-thread' } };
-  const local = await run(args); assert.equal(local.success, true); assert.equal(local.data.fileName, '合成 PDF.pdf'); assert.equal(local.data.metadata.numPages, 2);
-  assert.equal(received.headers['x-notion-switch-inline-documents-client'], '1'); assert.equal(subscriptions, 0);
-  const image = await run({ ...args, taskArgs: { url: 'https://file.notion.so/f/f/image.png' } });
-  assert.equal(image.success, true); assert.equal(received.headers, undefined); assert.equal(subscriptions, 1);
-});
+for (const [name, converter, subscriber] of [[assetName, 917398, 'cK'], ['51103-7883bc21c255152b.js', 296328, 'subscribeToTaskOutput']]) {
+  const consumer = new URL('../research/.public-assets/' + name, import.meta.url);
+  test(`${name} completes local metadata without opening a hosted task and leaves images unchanged`, { skip: !fs.existsSync(consumer) && 'Reviewed attachment frontend sample is not installed' }, async () => {
+    const source = fs.readFileSync(consumer, 'utf8'), output = adaptInlineDocuments(source, name);
+    new vm.Script(output); assert.throws(() => adaptInlineDocuments(source + '\n', name), /Unreviewed/);
+    const begin = output.indexOf('async function c(e)'), end = output.indexOf('},209468(', begin);
+    assert.ok(begin > 0 && end > begin);
+    let subscriptions = 0, received;
+    const nativeRequire = value => {
+      if (value === converter) return { tX: args => ({ originalFileUrl: args.originalFileUrl, fileName: args.fileName, contentType: args.result.contentType, metadata: args.result.stepMetadata }) };
+      if (value === 80279) return { Q: { success: data => ({ success: true, data }), fail: data => ({ success: false, data }) } };
+      if (value === 655696) return { [subscriber]: async () => { subscriptions++; return { value: { result: { type: 'success', data: marker.notionSwitchDocument.result } } }; }, W$: () => true, isTaskOutputSettled: () => true };
+      if (value === 324497) return { A: error => ({ message: error.message }) };
+      assert.fail('Unexpected native import ' + value);
+    };
+    const run = vm.runInNewContext('(' + output.slice(begin, end) + ')', { a: nativeRequire, l: {}, n: 'user_upload', URL, location: { origin } });
+    const environment = { api: { callCellCompatibleApi: async request => { received = request; return { type: 'success', data: request.data.url === url ? marker : { outputKey: 'ordinary-task', spaceId: 'synthetic-space' } }; } } };
+    const args = { environment, taskArgs: { url }, fileName: '合成 PDF.pdf', originalFileUrl: url, threadPointer: { id: 'synthetic-thread' } };
+    const local = await run(args); assert.equal(local.success, true); assert.equal(local.data.fileName, '合成 PDF.pdf'); assert.equal(local.data.metadata.numPages, 2);
+    assert.equal(received.headers['x-notion-switch-inline-documents-client'], '1'); assert.equal(subscriptions, 0);
+    const image = await run({ ...args, taskArgs: { url: 'https://file.notion.so/f/f/image.png' } });
+    assert.equal(image.success, true); assert.equal(received.headers, undefined); assert.equal(subscriptions, 1);
+  });
+}
 
 test('the response adapter recognizes the attachment asset and does not initialize recording services', { skip: !fs.existsSync(sample) && 'Reviewed attachment frontend sample is not installed' }, async () => {
   const source = fs.readFileSync(sample, 'utf8');

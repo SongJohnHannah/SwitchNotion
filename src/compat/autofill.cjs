@@ -10,7 +10,9 @@ const reviewed = new Map([
   ['304f2d8639a6ed6601a3fcdbf27ee14e209d1684cdc37dc2ef3cf3d9ea880983', { viewFunction: 'P', captureAt: 'let v=i.id,k=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'E' }],
   ['95a7847f96438c75f8dce0e3eb489c2210cb47aaf93639eabb977f480773fd8a', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U' }],
   // November 18: named task-output exports; view scope and write guards remain.
-  ['050fb2d6878e6fd0b5eff90326a1a713892641170bf98239c1caa205a7d48438', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U', subscriber: 'subscribeToTaskOutput' }]
+  ['050fb2d6878e6fd0b5eff90326a1a713892641170bf98239c1caa205a7d48438', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U', subscriber: 'subscribeToTaskOutput' }],
+  // The producer keeps its request, view and queue contracts with two renumbered imports.
+  ['0a9f190c82a554baba84ea26112e32ca5d2d1002ac6a5ee26a88e03ecced4890', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U', subscriber: 'subscribeToTaskOutput' }]
 ]);
 const isAutofillAsset = asset => /^57590-[a-f\d]{16}\.js$/.test(asset);
 const isAutofillCandidate = (source, asset) => isAutofillAsset(asset) || /[,{]\s*414741\s*\(/.test(source);
