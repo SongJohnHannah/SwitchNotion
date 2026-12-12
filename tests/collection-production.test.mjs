@@ -49,9 +49,23 @@ test('a generic production draft is repaired against the actual opening and clos
   assert.doesNotMatch(report.text, /糖溶得更快|WebGLRenderer/);
   const details = extractionBlocks(report).filter(b => b.toggle).map(b => b.toggle.rich_text[0].text.content);
   assert.ok(['逐镜复刻规格','制作步骤','关键效果跟做','不足与改进'].every(h => details.includes(h)));
-  assert.match(report.text, /1\. V1-1 画圆环\*\*\n试做：在按钮上/);
+  assert.match(report.text, /第一步 · 画圆环（V1-1）\*\*\n试做：在按钮上/);
+  for (const title of ['制作步骤', '给 AI 的制作指令']) {
+    const section = extractionBlocks(report).find(b => b.toggle?.rich_text[0].text.content === title);
+    const labels = section.toggle.children.filter(b => b.bulleted_list_item).map(b => b.bulleted_list_item.rich_text[0])
+      .filter(span => span.text.content.startsWith('第'));
+    assert.deepEqual(labels.map(s => s.text.content), ['第一步 · 准备素材', '第二步 · 合成图层', '第三步 · 交付预览']);
+    assert.ok(labels.every(s => s.annotations.bold));
+  }
   f.job.extraction = report;
   await f.run(); assert.equal(f.calls.length, 2);
+});
+
+test('step titles keep Chinese ordinals past ten without repeating a model-supplied step number', async () => {
+  const extra = Array.from({ length: 9 }, (_, i) => '- **第' + (i + 4) + '步：核对片段** 回放并记录第' + i + '次调整后的画面。｜偏暗就提高亮度。');
+  const report = await fixture(() => lesson.replace('### 详情｜关键效果跟做', [...extra, '### 详情｜关键效果跟做'].join('\n'))).run();
+  assert.match(report.text, /第十步 · 核对片段[\s\S]*第十一步 · 核对片段[\s\S]*第十二步 · 核对片段/);
+  assert.doesNotMatch(report.text, /步 · 第\d+步/);
 });
 
 test('missing closing coverage, invented anchors and vague criticism never pass as production teaching', async () => {
@@ -84,7 +98,7 @@ test('Notion keeps all four fields of a shot together across the 79-child limit'
   for (const count of [16, 96]) {
     const blocks = extractionBlocks({ text: '### 详情｜逐镜复刻规格\n' + rows.slice(0, count).join('\n') });
     const toggles = blocks.filter(b => b.toggle);
-    assert.equal(toggles.length, Math.ceil(count / 79));
+    assert.equal(toggles.length, 1);
     const items = toggles.flatMap(b => b.toggle.children);
     assert.equal(items.length, count);
     items.forEach((item, index) => {

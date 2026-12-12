@@ -10,6 +10,45 @@ const { CollectionNotion, renderDocument, batches, textBlocks } = require('../sr
 const { normalizeDocument, preferences } = require('../src/collection/model.cjs');
 const blockText = block => block?.[block.type]?.rich_text?.map(span => span.text.content).join('');
 
+test('a large video guide uploads below one toggle and resumes a lost child receipt without duplication', async () => {
+  const client = new CollectionNotion(), page = randomUUID(), children = new Map([[page, []]]);
+  const rows = Array.from({ length: 190 }, (_, i) => '片段 ' + i + ' ' + '画面'.repeat(660));
+  const job = { id: randomUUID(), page: { id: page }, document: { url: 'https://example.com' },
+    resources: {}, analyses: {}, warnings: [], layout: 'result-first', options: preferences(),
+    extraction: { name: '制作教学', text: '### 详情｜蒸馏原视频\n- ' + rows.join('\n- ') } };
+  let interrupt = true;
+  client.createPage = async () => job.page;
+  client.connect = async () => ({ session: { async execute(name, args) {
+    const id = args.block_id;
+    if (name === 'read_block') return { block: children.get(page).find(b => b.id === id) };
+    if (name === 'read_block_children') {
+      const offset = Number(args.start_cursor || 0), results = children.get(id).slice(offset, offset + 29);
+      const more = offset + results.length < children.get(id).length;
+      return { results, has_more: more, next_cursor: more ? String(offset + results.length) : null };
+    }
+    assert.equal(name, 'append_blocks');
+    assert.ok(Buffer.byteLength(JSON.stringify(args.blocks)) <= 400000);
+    assert.ok(args.blocks.reduce((n, b) => n + 1 + (b.toggle?.children?.length || 0), 0) <= 100);
+    const created = args.blocks.map(b => ({ ...structuredClone(b), id: randomUUID(), parent: id === page ? { page_id: id } : { block_id: id } }));
+    children.get(id).push(...created);
+    for (const b of created) if (b.toggle) children.set(b.id, []);
+    if (id !== page && interrupt) { interrupt = false; throw Error('lost child receipt'); }
+    return { verified: true, created_block_ids: created.map(b => b.id) };
+  } } });
+  const write = () => client.write(job, [], () => {});
+  await assert.rejects(write(), /lost child receipt/);
+  const guide = children.get(page).find(b => b.toggle);
+  assert.equal(blockText(guide), '蒸馏原视频');
+  const first = children.get(guide.id)[0], original = first.paragraph.rich_text[0].text.content;
+  first.paragraph.rich_text[0].text.content = '手动修改';
+  await assert.rejects(write(), /未继续追加/);
+  first.paragraph.rich_text[0].text.content = original;
+  await write();
+  await write();
+  assert.equal(children.get(page).filter(b => b.toggle).length, 1);
+  assert.equal(children.get(guide.id).map(blockText).join('\n'), rows.join('\n'));
+});
+
 test('a target workspace reports its own API failure separately from a read-only connection', async () => {
   const workspaceId = randomUUID(), otherId = randomUUID(), target = { workspaceId, id: randomUUID(), kind: 'page' };
   const calls = [];

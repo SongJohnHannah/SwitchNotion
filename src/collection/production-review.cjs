@@ -87,6 +87,16 @@ function reviewProduction(report, windows, videos) {
   return report;
 }
 
+function stepCaption(number, label) {
+  const digits = '零一二三四五六七八九';
+  const tens = Math.floor(number / 10), ones = number % 10;
+  const ordinal = number >= 100 ? String(number) :
+    (tens ? (tens > 1 ? digits[tens] : '') + '十' : '') + (ones ? digits[ones] : '');
+  const anchor = label.match(/^(V\d+-\d+)\s+/u);
+  const action = label.slice(anchor?.[0].length || 0).replace(/^(?:第\s*[一二三四五六七八九十百\d]+\s*步|步骤\s*[一二三四五六七八九十百\d]+|\d+[.、])[\s·：:、.-]*/u, '');
+  return '第' + ordinal + '步' + (action ? ' · ' + action : '') + (anchor ? '（' + anchor[1] + '）' : '');
+}
+
 function renderProduction(markdown, windows, reference, specs, evidence) {
   const actions = [];
   const text = markdown.split(/(?=^### 详情｜)/m).map(section => {
@@ -99,8 +109,8 @@ function renderProduction(markdown, windows, reference, specs, evidence) {
     const body = lines.filter(line => line.trim()).map((line, i) => {
       const { label, cells } = parseRow(line);
       if (title === '不足与改进' && observationGap.test(cells[0])) return '';
-      if (title === '制作步骤') actions.push('- ' + label + '：' + cells[0]);
-      const caption = step ? (i + 1) + '. ' + label : label + ' · ' + windows.get(label);
+      const caption = step ? stepCaption(i + 1, label) : label + ' · ' + windows.get(label);
+      if (title === '制作步骤') actions.push('- **' + caption + '** ' + cells[0]);
       return '- **' + caption + '**\n' + cells.map((cell, j) =>
         captions[j] + '：' + cell.replace(/^(?:试做|验收|检查与纠偏|画面|用意推断|对照验证)[：:]\s*/, '')).join('\n');
     });

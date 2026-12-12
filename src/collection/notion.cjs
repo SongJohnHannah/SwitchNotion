@@ -48,9 +48,11 @@ function reportListSpans(text, citations) {
   return spans;
 }
 const teachingSections = new Set(['逐镜复刻规格', '制作步骤', '关键效果跟做', '不足与改进']);
+const videoGuides = new Set(['蒸馏原视频', '给 AI 的制作指令']);
+const singleToggle = title => videoGuides.has(title) || teachingSections.has(title);
 
 function productionChildren({ title, children }) {
-  const guide = title === '蒸馏原视频' || title === '给 AI 的制作指令';
+  const guide = videoGuides.has(title);
   if (guide ? children.length <= 79 : !teachingSections.has(title)) return children;
   const result = [];
   let pending = [], size = 0;
@@ -71,7 +73,7 @@ function productionChildren({ title, children }) {
       // Older guides put every OCR line and observation in its own bullet.
       // Preserve line breaks without turning each line into a Notion child.
       if (!list && child.type !== 'paragraph') { flush(); result.push(child); continue; }
-      if (size + text.length > 1800 || pending.length + spans.length >= 79) flush();
+      if (/^第[一二三四五六七八九十百\d]+步/u.test(text) || size + text.length > 1800 || pending.length + spans.length >= 79) flush();
     } else if (list && spans[0].annotations?.bold) {
       // A shot or step and its labelled fields belong to the same list item.
       flush();
@@ -93,7 +95,8 @@ function extractionBlocks(extraction) {
   let code = false, detail;
   const flushDetail = () => {
     if (!detail) return;
-    const groups = batches(productionChildren(detail), { maxBlocks: 79, maxBytes: 340000 });
+    const content = productionChildren(detail);
+    const groups = singleToggle(detail.title) ? [content] : batches(content, { maxBlocks: 79, maxBytes: 340000 });
     for (const [index, children] of (groups.length ? groups : [[]]).entries()) {
       const title = detail.title + (index ? `（续 ${index + 1}）` : '');
       blocks.push({ object: 'block', type: 'toggle', toggle: { rich_text: textSpans(title), ...(children.length ? { children } : {}) } });
@@ -195,6 +198,27 @@ function renderDocument(document, nodes, resources, analyses = {}, warnings = []
   if (extraction?.text) result.push({ object: 'block', type: 'divider', divider: {} }, ...extractionBlocks(extraction));
   return { blocks: result, positions, slots };
 }
+// Keep the complete logical block in the saved plan and its fingerprint. Only
+// the transport payload omits large children, which are appended by parent ID.
+function pageBlock(block) {
+  if (!block.toggle?.children || !singleToggle(block.toggle.rich_text[0]?.text?.content)) return block;
+  if (block.toggle.children.length <= 79 && Buffer.byteLength(JSON.stringify(block)) <= 340000) return block;
+  const { children, ...toggle } = block.toggle;
+  return { ...block, toggle };
+}
+
+async function readChildren(session, id) {
+  const children = [];
+  let cursor;
+  do {
+    const page = await session.execute('read_block_children', { block_id: id, ...(cursor ? { start_cursor: cursor } : {}) });
+    children.push(...page.results);
+    if (page.has_more && !page.next_cursor) throw Error('折叠内容读回不完整，未继续追加。');
+    cursor = page.next_cursor;
+  } while (cursor);
+  return children;
+}
+
 function batches(blocks, { maxBlocks = 80, maxBytes = 350000 } = {}) {
   const result = []; let current = [], size = 0, count = 0;
   for (const block of blocks) { const bytes = Buffer.byteLength(JSON.stringify(block));
@@ -222,9 +246,9 @@ async function matchesWrittenBlock(session, current, expected, submitted) {
   }
   if (!same) return false;
   if (!children) return true;
-  const result = await session.execute('read_block_children', { block_id: current.id });
-  return !result.has_more && !result.next_cursor && result.results.length === children.length && children.every((child, index) => {
-    const actual = result.results[index];
+  const actualChildren = await readChildren(session, current.id);
+  return actualChildren.length === children.length && children.every((child, index) => {
+    const actual = actualChildren[index];
     return actual.parent?.block_id === current.id && matchesBlockContent(actual, child);
   });
 }
@@ -421,7 +445,7 @@ class CollectionNotion {
       for (let i = 0; i < job.writeGroups.length; i++) {
         if (job.written?.[i]) continue;
         const c = await this.connect(job.options.destination, signal, 'collection:' + job.id + ':batch:' + i);
-        const recovered = await this.recoverBatch(c, job, i, job.writeGroups[i]);
+        const recovered = await this.recoverBatch(c, job, i, job.writeGroups[i].map(pageBlock));
         if (recovered) { job.written ||= []; job.written[i] = recovered; save(); }
       }
     }
@@ -468,12 +492,14 @@ class CollectionNotion {
       if (job.written[i]) continue;
       job.message = `正在保存并核验正文：第 ${i + 1} / ${groups.length} 批`; save();
       const c = await this.connect(job.options.destination, signal, 'collection:' + job.id + ':batch:' + i);
-      const recovered = await this.recoverBatch(c, job, i, groups[i]);
+      const payload = groups[i].map(pageBlock);
+      const recovered = await this.recoverBatch(c, job, i, payload);
       if (recovered) { job.written[i] = recovered; save(); continue; }
-      const response = await c.session.execute('append_blocks', { block_id: job.page.id, blocks: groups[i] });
+      const response = await c.session.execute('append_blocks', { block_id: job.page.id, blocks: payload });
       if (!response.verified) throw Error('Notion 内容写入尚未核验，已停止自动追加。');
       job.written[i] = response.created_block_ids; save();
     }
+    await this.writeToggleChildren(job, groups, job.written, signal);
     // Verify the remote order, including every uploaded media block.
     const c = await this.connect(job.options.destination, signal, 'collection:' + job.id);
     const actual = []; let cursor;
@@ -488,6 +514,38 @@ class CollectionNotion {
     save();
     if (job.writeFingerprint !== fingerprint) return this.repair(job, nodes, plan, save, signal);
     return job.page;
+  }
+  async writeToggleChildren(job, groups, written, signal) {
+    for (const [i, group] of groups.entries()) for (const [j, block] of group.entries()) {
+      const header = pageBlock(block);
+      if (header === block) continue;
+      const id = written[i]?.[j];
+      if (!id) throw Error('缺少制作教学折叠项的回执，未继续追加。');
+      const { session } = await this.connect(job.options.destination, signal, 'collection:' + job.id);
+      const { block: current } = await session.execute('read_block', { block_id: id });
+      if (![current.parent?.block_id, current.parent?.page_id].includes(job.page.id) || !matchesBlockContent(current, header))
+        throw Error('制作教学折叠项已移动或修改，未继续追加。');
+      const expected = block.toggle.children;
+      const existing = await readChildren(session, id);
+      if (existing.length > expected.length || existing.some((child, at) =>
+        child.parent?.block_id !== id || !matchesBlockContent(child, expected[at])))
+        throw Error('制作教学折叠项的内容或顺序已变化，未继续追加。');
+      if (existing.length === expected.length) continue;
+      let offset = 0;
+      for (const part of batches(expected)) {
+        const start = offset;
+        offset += part.length;
+        if (offset <= existing.length) continue;
+        if (start < existing.length) throw Error('上次折叠内容未整批核验，未继续追加。');
+        // Separate scopes disambiguate identical adjacent batches after a retry.
+        const nested = { id: job.id + ':toggle:' + id + ':' + start, page: { id }, options: job.options };
+        const connection = await this.connect(job.options.destination, signal, 'collection:' + nested.id);
+        const result = await this.appendRecoverably(connection, nested, part);
+        if (!result.verified) throw Error('制作教学折叠内容尚未核验，未继续追加。');
+      }
+      if (!await matchesWrittenBlock(session, current, block))
+        throw Error('制作教学折叠内容读回核验失败，未继续追加。');
+    }
   }
   appendRecords(job) {
     const directory = this.root && path.join(this.root, 'write-journal');
@@ -588,16 +646,18 @@ class CollectionNotion {
       if (state.written[i]) continue;
       job.message = `正在更正原页面的图文资料：第 ${i + 1}/${state.groups.length} 批`; save();
       const connection = await this.connect(job.options.destination, signal, 'collection:' + replay.id + ':batch:' + i);
-      const recovered = await this.recoverBatch(connection, replay, i, state.groups[i]);
+      const payload = state.groups[i].map(pageBlock);
+      const recovered = await this.recoverBatch(connection, replay, i, payload);
       if (recovered) state.written[i] = recovered;
       else {
         const after = i ? state.written[i - 1].at(-1) : ids.filter((_id, at) => !checked[at].block.in_trash && !checked[at].block.archived).at(-1);
-        const response = await connection.session.execute('append_blocks', { block_id: job.page.id, blocks: state.groups[i], ...(after ? { after } : {}) });
+        const response = await connection.session.execute('append_blocks', { block_id: job.page.id, blocks: payload, ...(after ? { after } : {}) });
         if (!response.verified) throw Error('更正后的图文写入尚未核验，已保留回执，未重复追加。');
         state.written[i] = response.created_block_ids;
       }
       state.recoveredBatches = replay.recoveredBatches; save();
     }
+    await this.writeToggleChildren(replay, state.groups, state.written, signal);
     for (let i = 0; i < ids.length; i++) {
       const current = await check(i);
       if (current.block.in_trash || current.block.archived) continue;
@@ -722,11 +782,13 @@ class CollectionNotion {
     if (job.extraction?.text && job.savedExtraction !== hash(JSON.stringify(job.extraction))) {
       const fingerprint = hash(JSON.stringify(job.extraction));
       job.extractionBatches ||= {}; const done = job.extractionBatches[fingerprint] ||= [];
-      for (const [i, group] of batches(extractionBlocks(job.extraction)).entries()) if (!done[i]) {
+      const groups = batches(extractionBlocks(job.extraction));
+      for (const [i, group] of groups.entries()) if (!done[i]) {
         const after = extractionAnchor && (done[i - 1]?.at(-1) || extractionAnchor);
-        const response = await this.appendRecoverably(c, job, group, after);
+        const response = await this.appendRecoverably(c, job, group.map(pageBlock), after);
         if (!response.verified) throw Error('内容提取写入尚未核验。'); done[i] = response.created_block_ids; save();
       }
+      await this.writeToggleChildren(job, groups, done, signal);
       job.savedExtraction = fingerprint; save();
     }
     const ids = []; let cursor;
