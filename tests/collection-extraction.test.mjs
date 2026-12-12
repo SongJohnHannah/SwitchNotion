@@ -177,6 +177,8 @@ test('long article batches produce intermediate notes before the single final re
     } else {
       assert.match(messages[0].content, /当前阶段为最终成稿/);
       assert.match(prompt, /这是最终汇总，本轮根据各片段的证据笔记整理[\s\S]*按原顺序给精简稿/);
+      assert.match(messages.at(-1).content, /待汇总的证据/);
+      assert.ok(messages.at(-1).content.includes('完整原文'.repeat(52500)));
       phases.push('final'); yield '## 专业结论\n核心结论\n## 展开细节\n### 详情｜去口水话精简稿\n- 按原顺序的精简稿';
     }
   } };
@@ -667,12 +669,27 @@ test('the production prompt carries timed evidence even when report prose omits 
     ocr: { text: '视频时间约 0.5 秒：心率 189' },
     transcript: { text: '[00:00:00 → 00:00:01] 你已经拼尽全力了。' }
   } };
-  const draft = '## 原片效果怎么做\n用红色轮廓光。\n\n## 展开细节\n### 详情｜逐镜复刻规格\n- 首镜用侧视跑者，制作需跑步动作素材。';
+  const draft = [
+    '## 创作思路', 'V1-1 让观众留意侧身跑者的动作，轮廓光将跑者从背景中分离，正面机位较难看清步幅。',
+    '## 原片效果怎么做', '用红色轮廓光。',
+    '## 展开细节', '### 详情｜逐镜复刻规格',
+    '- **V1-1** 逆光勾勒人物｜突出运动姿态｜从人物后侧打红色轮廓光｜检查肩膀边线清楚',
+    '### 详情｜制作步骤',
+    '- **准备** 首镜用侧视跑者，制作需跑步动作素材。｜画面不裁脚，必要时后移机位。',
+    '- **布光** 把红色灯具放在人物侧后方。｜轮廓清楚，过曝就调暗。',
+    '- **输出** 按原始宽高导出运动片段。｜检查有无重影。',
+    '### 详情｜关键效果跟做',
+    '- **V1-1 站位** 人物距离背景墙两米试拍一条。｜观察投影是否干扰。',
+    '- **V1-1 打光** 在侧后方四十五度补一盏灯。｜肩线看不清就调整角度。',
+    '- **V1-1 控制反光** 用黑旗挡住直接进入镜头的光线。｜检查黑位是否泛灰。',
+    '### 详情｜不足与改进',
+    '- **V1-1** 可增强背景对比｜让步幅更清楚｜把背景换成较深的颜色｜比较两次试拍的边缘'
+  ].join('\n');
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate() { yield draft; } };
   const resources = { [video.id]: { asset: { path: '/video.mp4', audio: true, duration: 2 } } };
   const result = await new CollectionExtraction({ provider }).run({ document, analyses, resources, options: preferences({ extraction: { mode: 'style' } }) }, document.nodes);
   const blocks = renderDocument(document, document.nodes, {}, {}, [], result, 'result-first').blocks;
-  const prompt = blocks.find(block => block.toggle?.rich_text[0].text.content === '蒸馏原视频').toggle.children
+  const prompt = blocks.find(block => block.toggle?.rich_text[0].text.content === '给 AI 的制作指令').toggle.children
     .map(block => block[block.type].rich_text.map(span => span.text.content).join('')).join('\n');
   assert.match(prompt, /素材 1[\s\S]*关键帧 1 @ 0\.000 秒[\s\S]*关键帧 2 @ 0\.500 秒[\s\S]*关键帧 3 @ 1\.000 秒/);
   assert.match(prompt, /右脚刚离地，逆光贴住左肩[\s\S]*左腿伸直/);

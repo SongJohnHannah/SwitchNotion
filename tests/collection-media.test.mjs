@@ -15,7 +15,14 @@ test('video production samples the opening every half second and still covers th
   assert.deepEqual(frames.slice(0, 40).map(frame => frame.time), Array.from({ length: 40 }, (_, index) => index / 2));
   assert.deepEqual(seeks, frames.map(frame => frame.time));
   assert.ok(frames.at(-1).time >= 160 && frames.at(-1).time < asset.duration);
-  assert.equal(frames.length, 58);
+  assert.ok(frames.length <= 100);
+  assert.ok(frames.at(-1).time > 163.5, 'sample the closing state as well as the opening');
+  const short = await media.extractFrames({ ...asset, duration: 33.07 }, { style: true });
+  assert.ok(short.filter(frame => frame.time >= 20).length >= 26);
+  assert.ok(short.at(-1).time > 32.7);
+  const long = await media.extractFrames({ ...asset, duration: 2400 }, { style: true });
+  assert.ok(long.length <= 100 && long.at(-1).time > 2399.5);
+  assert.ok(long.every(({ time }, i) => !i || time > long[i-1].time && time - long[i-1].time < 60));
   assert.deepEqual((await media.extractFrames({ ...asset, duration: .53 }, { style: true })).map(frame => frame.time), [0]);
   assert.deepEqual((await media.extractFrames(asset)).map(frame => frame.time), Array.from({ length: 6 }, (_, index) => index * 164 / 6));
 });

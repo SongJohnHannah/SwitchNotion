@@ -6,12 +6,12 @@ const verificationTitle = '补充核验';
 const evidenceTitle = '查看依据';
 const evidenceHeading = `### 详情｜${evidenceTitle}`;
 const evidenceFields = new Map([['正文', '正文'], ['逐字稿', '语音逐字稿'], ['关键帧文字', '画面文字'], ['邻帧位置核对', '邻帧画面文字'], ['画面识别', '画面描述']]);
-const contentDetails = ['实操复刻步骤与避坑清单', '证据链与底层原理', verificationTitle, '去口水话精简稿', evidenceTitle];
+const contentDetails = ['资源清单', '课程与案例', '会议决定与待办', '实操复刻步骤与避坑清单', '证据链与底层原理', verificationTitle, '去口水话精简稿', evidenceTitle];
 const pyramidDetails = new Set(['实操复刻步骤与避坑清单', '证据链与底层原理', '去口水话精简稿']);
-const visualDetails = ['画面证据与适用范围', '逐镜复刻规格', '表达手法', 'AI 参考复现路线', '技术实现与查证', '小样与验收', evidenceTitle];
+const visualDetails = ['画面证据与适用范围', '逐镜复刻规格', '制作步骤', '关键效果跟做', '不足与改进', '表达手法', 'AI 参考复现路线', '技术实现与查证', '小样与验收', evidenceTitle];
 const contentOpening = ['专业结论', '费曼解释', '给 AI 的指令'];
 const videoAdaptationTitle = '用我的内容做新视频';
-const visualOpening = ['原片效果怎么做', videoAdaptationTitle, '给 AI 的指令'];
+const visualOpening = ['创作思路', '原片效果怎么做', videoAdaptationTitle, '给 AI 的指令'];
 const listMarker = /^(?:[-*+]\s+|\d+(?:[.)]\s+|、\s*))/u;
 const leadingTemplateTitle = /^#{1,3}[ \t]+(?:文章精读|全量内容精读|内容理解|视频与音频内容理解|画面与视频制作拆解)(?:[ \t]*｜[^\n]*)?[ \t]*#*[ \t]*(?:\r?\n|$)/;
 
@@ -49,7 +49,8 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
   const reject = message => { if (!problems.includes(message)) problems.push(message); };
   const expected = visual ? visualOpening : contentOpening;
   const expectedDetails = visual ? visualDetails : contentDetails;
-  const openingProblem = '首屏必须从非空的「' + expected[0] + '」开始，其他适用栏目为「' + expected.slice(1).join(' → ') + '」，只用二级标题。';
+  const required = visual ? '原片效果怎么做' : expected[0];
+  const openingProblem = '首屏必须包含非空的「' + required + '」，顺序为「' + expected.join(' → ') + '」，只用二级标题。';
   let inDetails = false, current;
   const input = withoutFences(markdown);
   for (const line of input.split('\n')) {
@@ -78,7 +79,7 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
     current.lines.push(heading ? `- **${heading[2]}**` : visual ? line : overview ? content : `- ${content.replace(listMarker, '')}`);
   }
   const openingSections = orderSections(opening.map(({ title, lines }) => ({ title, body: lines.join('\n') })).filter(({ body }) => body.trim()), expected);
-  if (openingSections[0]?.title !== expected[0]) reject(openingProblem);
+  if (!openingSections.some(section => section.title === required)) reject(openingProblem);
   let front = openingSections.map(({ title, body }) => `## ${title}\n${body}`).join('\n').trim();
   const agentHeading = '\n## 给 AI 的指令\n', agentAt = visual ? -1 : front.indexOf(agentHeading);
   if (agentAt >= 0) {
