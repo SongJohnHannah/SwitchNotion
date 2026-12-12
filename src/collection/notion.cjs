@@ -47,6 +47,44 @@ function reportListSpans(text, citations) {
   }
   return spans;
 }
+const teachingSections = new Set(['逐镜复刻规格', '制作步骤', '关键效果跟做', '不足与改进']);
+
+function productionChildren({ title, children }) {
+  const guide = title === '蒸馏原视频' || title === '给 AI 的制作指令';
+  if (guide ? children.length <= 79 : !teachingSections.has(title)) return children;
+  const result = [];
+  let pending = [], size = 0;
+  const flush = () => {
+    if (pending.length) result.push(...textBlocks({ kind: guide ? 'paragraph' : 'list', spans: pending }));
+    pending = []; size = 0;
+  };
+  const append = (value, bold) => {
+    if (pending.length && pending.at(-1).bold === bold) pending.at(-1).text += value;
+    else pending.push({ text: value, bold });
+    size += value.length;
+  };
+  for (const child of children) {
+    const list = child.type === 'bulleted_list_item';
+    const spans = child[child.type].rich_text;
+    const text = spans.map(span => span.text.content).join('');
+    if (guide) {
+      // Older guides put every OCR line and observation in its own bullet.
+      // Preserve line breaks without turning each line into a Notion child.
+      if (!list && child.type !== 'paragraph') { flush(); result.push(child); continue; }
+      if (size + text.length > 1800 || pending.length + spans.length >= 79) flush();
+    } else if (list && spans[0].annotations?.bold) {
+      // A shot or step and its labelled fields belong to the same list item.
+      flush();
+    } else if (!pending.length || child.type !== 'paragraph' ||
+      !/^(?:画面|用意推断|试做|验收|检查与纠偏|观察或机会|可能影响|改法|对照验证)：/u.test(text)) {
+      flush(); result.push(child); continue;
+    }
+    if (pending.length) append('\n');
+    for (const span of spans) append(span.text.content, span.annotations?.bold);
+  }
+  flush();
+  return result;
+}
 function extractionBlocks(extraction) {
   if (!extraction?.text) return [];
   const blocks = textBlocks({ kind: 'heading', level: 1, text: 'AI 提取结果 · ' + extraction.name });
@@ -55,7 +93,7 @@ function extractionBlocks(extraction) {
   let code = false, detail;
   const flushDetail = () => {
     if (!detail) return;
-    const groups = batches(detail.children, { maxBlocks: 79, maxBytes: 340000 });
+    const groups = batches(productionChildren(detail), { maxBlocks: 79, maxBytes: 340000 });
     for (const [index, children] of (groups.length ? groups : [[]]).entries()) {
       const title = detail.title + (index ? `（续 ${index + 1}）` : '');
       blocks.push({ object: 'block', type: 'toggle', toggle: { rich_text: textSpans(title), ...(children.length ? { children } : {}) } });

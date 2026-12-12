@@ -78,6 +78,32 @@ test('a sampling gap is removed from the critique while retaining visible issues
   assert.equal(f.calls.length, 1);
 });
 
+test('Notion keeps all four fields of a shot together across the 79-child limit', () => {
+  const rows = Array.from({ length: 96 }, (_, i) =>
+    '- **V1-' + (i + 1) + ' · 素材 1**\n画面：卡片\n用意推断：演示\n试做：改变角度\n验收：检查 ' + i);
+  for (const count of [16, 96]) {
+    const blocks = extractionBlocks({ text: '### 详情｜逐镜复刻规格\n' + rows.slice(0, count).join('\n') });
+    const toggles = blocks.filter(b => b.toggle);
+    assert.equal(toggles.length, Math.ceil(count / 79));
+    const items = toggles.flatMap(b => b.toggle.children);
+    assert.equal(items.length, count);
+    items.forEach((item, index) => {
+      const spans = item.bulleted_list_item.rich_text;
+      assert.equal(spans[0].annotations.bold, true);
+      assert.equal(spans.map(s => s.text.content).join(''), rows[index].replace('- **', '').replace('**', ''));
+    });
+  }
+});
+
+test('hundreds of short legacy production prompt lines remain in one copyable Notion toggle', () => {
+  const lines = Array.from({ length: 640 }, (_, i) => '采样帧 ' + i + ' 有白色字卡。');
+  const text = '### 详情｜蒸馏原视频\n- ' + lines.join('\n- ') + '\n### 详情｜手把手教学\n- **核对** 对比原片。';
+  const toggles = extractionBlocks({ text }).filter(b => b.toggle);
+  assert.deepEqual(toggles.map(b => b.toggle.rich_text[0].text.content), ['蒸馏原视频', '手把手教学']);
+  const content = toggles[0].toggle.children.map(b => b[b.type].rich_text.map(s => s.text.content).join('')).join('\n');
+  assert.equal(content, lines.join('\n'));
+});
+
 test('long materials keep source headings, corrected decisions and unique verified notes across chunks', async () => {
   const f = fixture(messages => messages[0].content.includes('只输出证据笔记')
     ? '- [回看]「请等待切换到下一个画面。」\n- [回看]「限额为 20 份。」[实操缺口待核实：界面]\n- [回看]「没有这句话。」'
