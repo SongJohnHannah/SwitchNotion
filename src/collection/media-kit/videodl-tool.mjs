@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { bilibiliPluginArgs } from "./bilibili.mjs";
 import { mergeVideoAudio, probeHasAudioTrack } from "./audio-extract.mjs";
 import { cdpExtractAndDownloadVideo, getCookiesFile } from "./cdp-client.mjs";
 import { compressIfNeeded } from "./compressor.mjs";
@@ -61,6 +62,7 @@ async function runYtdlp(params) {
     await fs.promises.mkdir(targetDir, { recursive: true });
     const args = [
         "--no-warnings", "--encoding", "utf-8", "--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2", "--concurrent-fragments", "4", "--abort-on-unavailable-fragments", "--no-playlist", "--prefer-free-formats",
+        ...bilibiliPluginArgs(params.url),
         "-o", path.join(targetDir, "media.%(ext)s"),
         "--print", "after_move:filepath",
     ];

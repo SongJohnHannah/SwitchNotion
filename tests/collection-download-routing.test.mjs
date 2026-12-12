@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { defaultOutputDirectory } from '../src/collection/media-kit/default-output.mjs';
+import { bilibiliPluginArgs } from '../src/collection/media-kit/bilibili.mjs';
 
 // Stub network/process boundaries, while executing the shipped routing code.
 function load(file, names, bindings) {
   const source = fs.readFileSync(new URL('../src/collection/media-kit/' + file, import.meta.url), 'utf8')
     .split('// Re-export everything')[0].replace(/^import .*;\r?$/gm, '').replace(/^export /gm, '');
-  return vm.runInNewContext(source + '\n;({' + names + '})', { fs, path, process: { env: {}, execPath: '/runtime/node', versions: { node: '22.0.0' } }, URL, Date, defaultOutputDirectory, ...bindings });
+  return vm.runInNewContext(source + '\n;({' + names + '})', { fs, path, process: { env: {}, execPath: '/runtime/node', versions: { node: '22.0.0' } }, URL, Date, defaultOutputDirectory, bilibiliPluginArgs, ...bindings });
 }
 function toolkit(overrides = {}) {
   const calls = [];
@@ -88,6 +89,29 @@ function downloader({ fail = false, retryThrows = false, reloads = 0 } = {}) {
   });
   return { run: () => ytdlpDownload({ url: 'https://www.youtube.com/watch?v=fixture', title: 'source' }, { browserBaseUrl: 'http://127.0.0.1:19333' }), calls, removed, argumentsSeen };
 }
+test('Bilibili public and fallback downloads use the bundled mirror extractor for stalled edge hosts', async () => {
+  const bindings = {
+    fs: { existsSync: () => true, promises: { mkdir: async () => {} } },
+    promisify: () => async (_bin, args) => {
+      const index = args.indexOf('--plugin-dirs');
+      if (index < 0 || !fs.existsSync(path.join(args[index + 1], 'mediakit/yt_dlp_plugins/extractor/mediakit_bilibili.py'))) {
+        throw Object.assign(Error('timeout'), { stderr: "ERROR: [download] HTTPSConnectionPool(host='xy.mcdn.bilivideo.cn', port=8082): Read timed out." });
+      }
+      return { stdout: '/video.mkv', stderr: '' };
+    },
+    execFile() {}, resolveBin: () => '/yt-dlp', safeFilename: name => name, getCookiesFile: async () => undefined,
+    compressIfNeeded: async () => {}, validateNetworkTarget: () => null, validateResolvedHost: async () => null, logWarn() {}
+  };
+  const { ytdlpDownload } = load('ytdlp-tool.mjs', 'ytdlpDownload', bindings);
+  const { videoDlDownload } = load('videodl-tool.mjs', 'videoDlDownload', bindings);
+  const { kit, calls } = toolkit({ isChineseVideoDomain: () => true, ytdlpDownload, videoDlDownload });
+  const params = { url: 'https://www.bilibili.com/video/BV1test/', mediaType: 'video', title: 'source' };
+  assert.equal((await kit.download(params)).ok, true);
+  assert.deepEqual(calls, [], 'a public mirror does not require a browser');
+  assert.equal((await videoDlDownload({ ...params, url: 'https://b23.tv/short' })).ok, true);
+  assert.deepEqual(bilibiliPluginArgs('https://www.bilibili.com.example.org/'), []);
+});
+
 test('yt-dlp downloads public content anonymously before accessing saved cookies', async () => {
   const f = downloader(); assert.equal((await f.run()).ok, true); assert.equal(f.calls.join(','), 'anonymous');
 });
