@@ -1,9 +1,11 @@
 const { hash } = require('./model.cjs');
 const { MAX_OUTPUT_TOKENS } = require('../provider.cjs');
-const { templates, evidenceNotes, evidenceLedger, evidenceReview, styleTutorial, videoGuide } = require('./summary-templates.cjs');
+const { templates, evidenceNotes, evidenceLedger, evidenceReview, styleTutorial, videoGuide, production } = require('./summary-templates.cjs');
+const { productionWindows, reviewProduction, renderProduction } = require('./production-review.cjs');
 const { needsEvidenceReview, reviewContentEvidence } = require('./evidence-review.cjs');
 const { staleFrameClaims } = require('./frame-verification.cjs');
 const { extractionReadiness } = require('./extraction-readiness.cjs');
+const { learningIndex, noteGuide, learningRequirements, reviewLearning } = require('./learning-details.cjs');
 const { researchStyle, researchContent } = require('./style-research.cjs');
 const { prepareReport, evidenceHeading, evidenceFields, videoAdaptationTitle, formatReportForReading, verifiedEvidence } = require('./report-markdown.cjs');
 const SYSTEM = [
@@ -18,7 +20,7 @@ const SYSTEM = [
 const legacySourceLabels = new Set(['逐字稿', '关键帧文字', '画面识别']);
 const searchReferenceFields = new Set(['正文', '素材说明', '逐字稿', '关键帧文字']);
 const styleFormat = `按「原片效果怎么做 → ${videoAdaptationTitle} → 展开细节」输出。说明如何用书摘、笔记或现成素材做新视频，只有文字时先设计分镜和首帧。完整指令和示例由程序提供。原片画幅按已知宽高判断，采样未证实的动效只写为试做选择。`;
-const contentFormat = '按「专业结论 → 费曼解释 → 给 AI 的指令 → 展开细节」输出适用栏目。专业结论先用普通段落写一句总判断，再列支撑它的并列理由。费曼解释由老师直接用具体例子和白话讲清因果，不要求读者复述或自测。学术术语第一次出现时随句解释它的含义和在例子里的作用，精简时也保留这句解释，不另列术语表或加粗突出。陪练指令由用户亲手实操，AI 一次指导一关并按标准检查。首屏与原片证据仅依据素材，外部资料只写入折叠的「补充核验」。';
+const contentFormat = '按「专业结论 → 费曼解释 → 给 AI 的指令 → 展开细节」输出适用栏目。专业结论先用普通段落写一句总判断，再列支撑它的并列理由。费曼解释由老师直接用具体例子和白话讲清因果，不要求读者复述或自测。学术术语第一次出现时随句解释它的含义和在例子里的作用，精简时也保留这句解释，不另列术语表或加粗突出。陪练指令由用户亲手实操，AI 一次指导一关并按标准检查。首屏与原片证据仅依据素材，外部资料只写入折叠的「补充核验」。各栏按末尾明确更正统一口径。只有逐字稿时，转述的画面写成讲者描述，不声称见过画面，不追问无关的实现参数。';
 const evidenceFormat = `终稿正文用自然句式，不堆叠 [OCR]、[口述] 等来源标签。影响理解的不确定性直接写清。把关键结论的原始依据集中到「展开细节」末尾的 \`${evidenceHeading}\`，每行用 \`- **对应的结论短句** 素材 1 · 关键帧文字 · 「可逐字核对的原句」\`。来源栏只用${[...evidenceFields.keys()].join('、')}。素材编号取自输入，用最短且足以核对的原句，保留原文标点，不改写引文，不另写时间点。无法从所给材料逐字摘录的条目省略。其他栏目照常输出。`;
 const visualOnlyFormat = '本轮没有可用的 OCR、逐字稿或正文，进入纯视觉分支。只描述可见形态、空间关系与候选实现。省略脚本和表达手法，颜色含义、文案、连续节奏及声画同步保持待核实。';
 const noTranscriptRule = '本轮证据没有可用语音转写。禁止使用 [口述]、[口播]、[逐字稿]、[听写待核实] 等语音来源标注，也不要声称听到了作者说的话。字幕或画面文字实际能从 OCR 核对时标 [画面OCR]；仅凭 OCR 无法确认的措辞、参数或归因标 [待核实]。网页正文和画面描述按其真实来源标注，不用 OCR 代替。';
@@ -30,6 +32,13 @@ const remakeSections = new Set(['原片效果怎么做', '画面证据与适用�
 
 function unsupportedSpeech(text, hasTranscript) {
   return !hasTranscript && (speechLabel.test(text) || plainSpeechLabel.test(text));
+}
+function videoEvidenceText(videoEvidence) {
+  return videoEvidence.map(({ index, frameIndex, fields }) => [
+    '- **素材 ' + index + ' · 原始识别记录**',
+    frameIndex && '- 参考帧索引：' + frameIndex + '。用原片按时间复取画面。',
+    ...fields.flatMap(([title, value]) => ['- ' + title, ...value.split(/\r?\n/).map(line => line.trim().replace(/^[-*+]\s+/u, '')).filter(Boolean).map(line => '- ' + line)])
+  ].filter(Boolean).join('\n')).join('\n\n');
 }
 function buildVideoGuide(report, reference, videoSpecs, evidenceSources, videoEvidence, sources = []) {
   const citations = new Map(sources.map(({ id, title, url }) => [`[${id}]`, `${title} <${url}>`]));
@@ -45,11 +54,7 @@ function buildVideoGuide(report, reference, videoSpecs, evidenceSources, videoEv
       .replace(/\[S\d+\]/g, label => citations.get(label) || '').trim()).filter(Boolean);
     return notes.length ? [[`- **${title}**`, ...notes.map(note => `- ${note}`)].join('\n')] : [];
   });
-  const evidence = videoEvidence.map(({ index, frameIndex, fields }) => [
-    `- **素材 ${index} · 原始识别记录**`,
-    frameIndex && `- 参考帧索引：${frameIndex}。用原片按时间复取画面。`,
-    ...fields.flatMap(([title, value]) => [`- ${title}`, ...value.split(/\r?\n/).map(line => line.trim().replace(/^[-*+]\s+/u, '')).filter(Boolean).map(line => `- ${line}`)])
-  ].filter(Boolean).join('\n')).join('\n\n');
+  const evidence = videoEvidenceText(videoEvidence);
   const inputs = { reference, specs: videoSpecs.join('。') || '原片规格请从实际文件读取。',
     observations: blocks.join('\n\n'),
     evidence: evidence || '本次未取得逐帧识别记录。请用原视频补齐画面、字幕和动作后再制作。' };
@@ -137,7 +142,7 @@ class CollectionExtraction {
           ['屏幕字幕与可读数值', item.ocr?.text?.trim() || item.vision?.ocrText],
           ['旁白逐字稿', item.transcript?.text], ['邻帧文字与位置核对', item.frameVerification?.text]
         ].filter(([, value]) => value?.trim());
-        if (frameIndex || candidates.length) videoEvidence.push({ index: index + 1, frameIndex, fields: candidates });
+        if (frameIndex || candidates.length) videoEvidence.push({ index: index + 1, frameIndex, times, duration: asset?.duration, fields: candidates });
       }
       if (item.frameVerification?.text) neighborEvidence.push(`素材 ${index + 1}\n邻帧位置核对：\n${item.frameVerification.text}`);
       // Keep the existing job identity when adding labels to the model input.
@@ -152,7 +157,8 @@ class CollectionExtraction {
         const text = field === '素材标记' ? String(evidence) : `${field}：\n${evidence}`;
         const end = materialOffset + text.length;
         const label = `素材 ${index + 1} · ${field}`;
-        sourceRanges.push({ start: materialOffset, end, label, ...(field === '逐字稿' ? { transcriptStart: materialOffset + field.length + 2 } : {}) });
+        const valueStart = end - String(evidence).length;
+        sourceRanges.push({ start: materialOffset, end, label, valueStart, ...(field === '逐字稿' ? { transcriptStart: valueStart } : {}) });
         if (evidenceFields.has(field)) evidenceSources.set(label, String(evidence));
         if (field === '画面识别') searchVisuals.push({ label, text: String(evidence) });
         if (searchReferenceFields.has(field)) searchReferences.push({ label, text: String(evidence) });
@@ -184,10 +190,15 @@ class CollectionExtraction {
     const preference = (settings.preference || '').trim();
     const hasTranscript = sourceRanges.some(range => range.transcriptStart !== undefined);
     const legacyMaterial = legacyBlocks.join('\n\n');
-    const materialFingerprint = hash(JSON.stringify(both ? [contentTemplate.type, templates.style.type, legacyMaterial, preference] : [type, legacyMaterial]));
+    const materialFingerprint = hash(JSON.stringify([type, preference, legacyMaterial, videoSpecs,
+      videoEvidence.map(video => video.frameIndex), (both || template === templates.style) && [production, templates.style.prompt],
+      (both || template !== templates.style) && [contentTemplate.prompt, noteGuide]]));
     // Keep an existing result on retry when the source evidence is the same.
     const cachedMaterial = both ? job.extraction?.materialFingerprint : job.classification?.fingerprint;
-    if (job.extraction?.text && (cachedMaterial === materialFingerprint || !both && cachedMaterial === hash(legacyMaterial)) &&
+    const legacyKey = hash(JSON.stringify(both ? [contentTemplate.type, templates.style.type, legacyMaterial, preference] : [type, legacyMaterial]));
+    const writing = job.notionWriteStarted && (job.writeFingerprint || Object.values(job.reportWrites || {}).some(route => route.writeFingerprint));
+    const resumeWrite = writing && (cachedMaterial === legacyKey || !both && cachedMaterial === hash(legacyMaterial));
+    if (job.extraction?.text && (cachedMaterial === materialFingerprint || resumeWrite) &&
         !unsupportedSpeech(job.extraction.text, hasTranscript) && !job.extraction.reports?.some(report => unsupportedSpeech(report.text, hasTranscript))) {
       return sampledVideo ? { ...job.extraction, text: qualifySampledCuts(job.extraction.text) } : job.extraction;
     }
@@ -222,25 +233,36 @@ class CollectionExtraction {
   async runTemplate(template, state, { config, material, sourceRanges, evidenceSources, preference, articleExcerpt, hasReadableText, hasTranscript, sampledVideo, referenceVideo, videoSpecs, videoEvidence, signal, progress, save, visualEvidence, referenceEvidence, neighborEvidence, frameVerification }) {
     const visual = template === templates.style;
     const scope = template === templates.article ? (articleExcerpt ? '本次正文只覆盖节选。标明精简稿覆盖范围。' : '本次为文章精读，保留段落顺序和写作手法。') : '';
-    const prompt = [template.prompt, evidenceFormat, scope, preference && '本次侧重点：\n' + preference].filter(Boolean).join('\n\n');
+    const windows = productionWindows(visual && referenceVideo ? videoEvidence : []);
+    const teaching = windows.size > 0;
+    const requirements = visual ? new Map() : learningRequirements(evidenceSources);
+    const outline = [...requirements].map(([title, count]) => '原文明确列有 ' + count + ' 个不同编号，在「### 详情｜' + title + '」按原顺序每项一行，标出编号和已有时间。').join('\n');
+    const prompt = [teaching ? production : template.prompt, evidenceFormat, scope, outline, preference && '本次侧重点：\n' + preference].filter(Boolean).join('\n\n');
     const frameIndices = visual && referenceVideo ? videoEvidence.filter(({ frameIndex }) => frameIndex).map(({ index, frameIndex }) => `素材 ${index}：${frameIndex}`) : [];
-    const fingerprint = hash(JSON.stringify([template.type, prompt, evidenceNotes, noTranscriptRule, visual ? referenceVideo ? [videoGuide, frameIndices] : styleTutorial : [evidenceLedger, evidenceReview], material]));
+    const fingerprint = hash(JSON.stringify([template.type, prompt, evidenceNotes, noTranscriptRule, visual ? referenceVideo ? [videoGuide, frameIndices] : styleTutorial : [evidenceLedger, evidenceReview, noteGuide], material]));
     // Keep the timed visual observations together when they fit comfortably in the model context.
     const chunkSize = frameIndices.length && material.length <= 120000 ? 120000 : 22000;
     const chunks = [];
     let rangeIndex = 0;
-    for (let offset = 0; offset < material.length; offset += chunkSize) {
+    for (let offset = 0; offset < material.length;) {
       while (sourceRanges[rangeIndex].end <= offset && rangeIndex + 1 < sourceRanges.length) rangeIndex++;
       const range = sourceRanges[rangeIndex];
       const origin = offset > 0 && offset >= range.start && offset < range.end ? range.label : '';
-      const end = offset + chunkSize;
+      let end = Math.min(material.length, offset + chunkSize);
+      if (end < material.length) {
+        const boundary = material.lastIndexOf('\n', end - 1);
+        if (boundary >= end - 1600) end = boundary + 1;
+        else if (/[\uD800-\uDBFF]/.test(material[end - 1])) end--;
+      }
       const includesTranscript = hasTranscript && sourceRanges.some(({ transcriptStart, end: transcriptEnd }) =>
         transcriptStart < end && transcriptEnd > offset && material.slice(Math.max(offset, transcriptStart), Math.min(end, transcriptEnd)).trim());
-      chunks.push({ text: material.slice(offset, end), origin, hasTranscript: includesTranscript });
+      chunks.push({ text: material.slice(offset, end), offset, origin, hasTranscript: includesTranscript });
+      offset = end;
     }
     const checkpoint = state.extractionWork?.fingerprint === fingerprint ? state.extractionWork : (state.extractionWork = { fingerprint, parts: [] });
     const finalMerge = '这是最终汇总，本轮根据各片段的证据笔记整理。保留来源冲突，无法还原的截断项转为 [待核实]。' +
-      (template === templates.article ? '\n仅依据本轮提供的证据笔记润色，按原顺序给精简稿并注明覆盖范围。' : '');
+      (template === templates.article ? '\n按原顺序给精简稿并注明覆盖范围。' : '') +
+      (visual ? '' : '\n逐段核对笔记，保留每个不同的案例、数字、决定和末尾更正。程序会另附分段要点，不输出 [回看] 标记。');
     const generate = async messages => {
       let text = '';
       for await (const delta of this.provider.generate({ config: { ...config, model: 'deepseek-flash', thinking: 'disabled', maxTokens: MAX_OUTPUT_TOKENS, allowOutputExpansion: false }, messages, signal })) text += delta;
@@ -263,6 +285,18 @@ class CollectionExtraction {
       return repaired;
     };
     const generateFinal = async (source, requirement) => {
+      // A note can mistake the end of a chunk for the end of the recording.
+      // Keep the saved notes as a navigation aid, never as proof of a gap.
+      if (chunks.length > 1 && Buffer.byteLength(material) < 850000) {
+        const notes = source.split('\n').filter(line => !line.includes('[分片截断]')).join('\n');
+        const includeNotes = !requirements.size && Buffer.byteLength(notes + material) < 850000;
+        if (includeNotes) {
+          source = notes + '\n\n以下为完整已选原始资料。前面的笔记仅用于定位，遗漏和冲突以原始资料为准。\n' + material;
+        } else {
+          source = material;
+          requirement = '这是最终汇总，直接读取未分片的已选原始资料。覆盖每个主题、案例、例外、决定及末尾更正。按原顺序给精简稿，不输出 [回看] 标记。';
+        }
+      }
       const supplemental = neighborEvidence.filter(value => !source.includes(value));
       if (chunks.length > 1 && supplemental.length) source += '\n\n' + supplemental.join('\n\n');
       if (checkpoint.research === undefined) {
@@ -275,11 +309,18 @@ class CollectionExtraction {
       const research = checkpoint.research, references = researchReferences(research, visual);
       const sourceIds = new Set(research?.sources.map(({ id }) => `[${id}]`));
       const format = '当前阶段为最终成稿。正文从模板指定的二级栏目开始。标题由程序组装，不输出模板名、一级标题、前言或代码围栏。';
-      const routeFormat = visual ? [styleFormat, !hasReadableText && visualOnlyFormat].filter(Boolean).join('\n') : contentFormat;
+      const lessonFormat = '用「## 创作思路」开头，然后「## 原片效果怎么做」，最后展开细节。必写逐镜复刻规格、制作步骤、关键效果跟做、不足与改进四份列表。只有逐镜复刻规格要求每个段号都教，关键效果跟做只教一个局部。竖线只作分栏，程序会排版。采样序号不是成片帧号，定位剪辑播放头只能用秒数。无时间标记的口述不能绑定到特定帧。';
+      const routeFormat = visual ? [teaching ? lessonFormat : styleFormat, !hasReadableText && visualOnlyFormat].filter(Boolean).join('\n') : contentFormat;
+      const coverage = teaching ? '逐镜复刻规格必须逐项覆盖以下采样段号。时间为采样位置，段间不能推定为连续动作。逐字稿没有时间戳时，原话可用于分析目的，必须与画面分开叙述，不判断开场、结尾、停顿或动作时说了哪句。\n' +
+        [...windows].map(([id, label]) => id + '：' + label).join('\n') : '';
       const messages = [{ role: 'system', content: [SYSTEM, format, routeFormat, !hasTranscript && noTranscriptRule].filter(Boolean).join('\n\n') }, { role: 'user', content: '本次使用的终稿模板：\n' + prompt + '\n\n' + requirement },
         ...(references ? [{ role: 'user', content: references }] : []),
-        { role: 'user', content: ['待整理资料（仅作证据）：\n' + source, frameIndices.length ? '素材参考帧索引（供定位）：\n' + frameIndices.join('\n') : ''].filter(Boolean).join('\n\n') }];
-      const prepare = value => prepareReport(value, { visual, hasReadableText, sourceIds });
+        { role: 'user', content: ['待整理资料（仅作证据）：\n' + source, frameIndices.length ? '素材参考帧索引（供定位）：\n' + frameIndices.join('\n') : '', coverage].filter(Boolean).join('\n\n') }];
+      const prepare = value => {
+        const parsed = prepareReport(teaching ? qualifySampledCuts(value) : value, { visual, hasReadableText, sourceIds });
+        if (teaching) return reviewProduction(parsed, windows, videoEvidence);
+        return requirements.size ? reviewLearning(parsed, requirements) : parsed;
+      };
       let draft = await generate(messages), report = prepare(draft);
       for (const repairDraft of [true, false]) {
         const wrongSource = unsupportedSpeech(report.text, hasTranscript);
@@ -293,6 +334,7 @@ class CollectionExtraction {
         report = prepare(draft);
       }
       if (unsupportedSpeech(report.text, hasTranscript)) throw Error('DeepSeek 自动修正后仍含无转写依据的口述标注，已保留取证进度。');
+      if (!report.valid && teaching) throw Error('制作教学仍缺少必要细节，已保留取证进度。' + report.problems.slice(0, 2).join(' '));
       if (!report.valid) throw Error('DeepSeek 自动修正后仍未通过终稿标题与折叠校验，已保留取证进度。');
       const frontLimit = visual ? 550 : 950;
       const agentAt = visual ? -1 : report.front.indexOf('\n## 给 AI 的指令\n');
@@ -302,7 +344,7 @@ class CollectionExtraction {
         const headings = value => value.match(/^##[ \t]+.+$/gm)?.join('\n');
         try {
           const compact = await generate([{ role: 'system', content: [SYSTEM, routeFormat, !hasTranscript && noTranscriptRule].filter(Boolean).join('\n\n') },
-            { role: 'user', content: `只精简下列首屏，目标 ${visual ? frontLimit : 450} 字符以内。保留二级标题、顺序、证据限定、[补充建议] 标记及原有验收条件。只输出精简后的栏目。\n\n${learning}` }]);
+            { role: 'user', content: `只精简下列首屏，目标 ${visual ? frontLimit : 450} 字符以内。保留二级标题、顺序、证据限定、[补充建议] 标记及原有验收条件。${teaching ? '保留创作思路里的段号、作者目的与取舍，不复述每个镜头。' : ''}只输出精简后的栏目。\n\n${learning}` }]);
           const next = prepare([compact, agent, report.detailText].filter(Boolean).join('\n\n'));
           if (next.valid && !unsupportedSpeech(next.text, hasTranscript) && !compact.includes('## 展开细节') && compact.length < learning.length && headings(compact) === headings(learning) &&
               (!learning.includes('[补充建议]') || compact.includes('[补充建议]'))) report = next;
@@ -332,7 +374,7 @@ class CollectionExtraction {
       const chunk = chunks[i];
       const origin = chunk.origin ? `片段开头来源为「${chunk.origin}」。后续内容按各自可确认的来源记录。` : '';
       checkpoint.parts[i] = singleChunk ? await generateFinal(chunk.text, '根据本次已选资料，按模板输出适用各节。') :
-        await generateNotes(chunk.text, [`这是已选资料的第 ${i + 1}/${chunks.length} 个素材片段。`, origin].filter(Boolean).join('\n'), chunk.hasTranscript);
+        await generateNotes(chunk.text, [`这是已选资料的第 ${i + 1}/${chunks.length} 个素材片段。`, origin, !visual && noteGuide].filter(Boolean).join('\n'), chunk.hasTranscript);
       save();
     }
     let parts = checkpoint.parts.map((text, index) => ({ text, hasTranscript: chunks[index].hasTranscript }));
@@ -370,8 +412,10 @@ class CollectionExtraction {
         throw Error('DeepSeek 合并证据时持续扩写，已保留分段进度；请继续以重新归并当前证据。');
       parts = next;
     }
-    let text = sampledVideo ? qualifySampledCuts(parts[0].text) : parts[0].text;
-    if (visual && referenceVideo) {
+    let text = sampledVideo && !teaching ? qualifySampledCuts(parts[0].text) : parts[0].text;
+    if (teaching) {
+      text = renderProduction(text, windows, referenceVideo, videoSpecs, videoEvidenceText(videoEvidence));
+    } else if (visual && referenceVideo) {
       if (!/^## 展开细节$/m.test(text)) text += '\n\n## 展开细节';
       text += '\n\n' + buildVideoGuide(text, referenceVideo, videoSpecs, evidenceSources, videoEvidence, checkpoint.research?.sources);
     } else if (visual && text.split('\n').includes(`## ${videoAdaptationTitle}`)) {
@@ -379,6 +423,10 @@ class CollectionExtraction {
       if (!checkpoint.tutorial) { checkpoint.tutorial = await generateStyleTutorial(text, generate); save(); }
       if (!/^## 展开细节$/m.test(text)) text += '\n\n## 展开细节';
       text += '\n\n### 详情｜提示词编写与练习\n' + checkpoint.tutorial;
+    }
+    if (!visual && chunks.length > 1) {
+      const index = learningIndex(chunks, checkpoint.parts, sourceRanges, material);
+      if (index) text += (/^## 展开细节$/m.test(text) ? '' : '\n\n## 展开细节') + '\n\n' + index;
     }
     text = formatReportForReading(text, evidenceSources);
     const sources = checkpoint.research?.sources.filter(({ id }) => visual || text.includes(`[${id}]`)) || [];

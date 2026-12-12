@@ -85,18 +85,18 @@
     </div>
   </main>
   <dialog id="prompt-dialog" aria-labelledby="prompt-title"><form id="prompt-form">
-    <div class="dialog-heading"><h2 id="prompt-title">选择本次提取方向</h2><button id="prompt-close" type="button" class="icon" aria-label="关闭提取方向">×</button></div>
+    <div class="dialog-heading"><h2 id="prompt-title">这次想学什么？</h2><button id="prompt-close" type="button" class="icon" aria-label="关闭提取方向">×</button></div>
     <fieldset class="extraction-choices"><legend class="sr-only">提取方向</legend>
-      <label class="option-card"><span><strong>按内容理解</strong><small>先看专业结论和费曼讲解，再看可交给 AI 的任务。证据与细节可展开。</small></span><input type="radio" id="extraction-content" name="extraction-mode" value="auto" checked></label>
-      <label class="option-card"><span><strong>按画面分析</strong><small>拆解原片效果，把制作手法迁移到自己的视频，再给 AI 制作指令。</small></span><input type="radio" id="extraction-style" name="extraction-mode" value="style"></label>
-      <label class="option-card"><span><strong>全选 · 两个方案都要</strong><small>有视频或图片时，分别生成两份独立的 Notion 文档。</small></span><input type="radio" id="extraction-both" name="extraction-mode" value="both"></label>
+      <label class="option-card"><span><strong>学内容 · 作者讲了什么</strong><small>读懂观点和原理，学会用到自己的工作或生活中。比如学演讲里讲的时间管理方法。</small></span><input type="radio" id="extraction-content" name="extraction-mode" value="auto" checked></label>
+      <label class="option-card"><span><strong>学制作 · 画面怎么做出来</strong><small>看作者为什么这样拍、这样剪，跟着步骤做出类似效果。比如学这场演讲的运镜、字幕和片头动效。</small></span><input type="radio" id="extraction-style" name="extraction-mode" value="style"></label>
+      <label class="option-card"><span><strong>两种都学</strong><small>有视频或图片时，分别保存「内容理解」和「制作教学」两份笔记。纯文字或音频只提取内容。</small></span><input type="radio" id="extraction-both" name="extraction-mode" value="both"></label>
     </fieldset>
-    <p class="hint" id="extraction-style-help" hidden>画面使用「处理选项」中所选的识别引擎。DeepSeek 接收图片或视频关键帧，本地千问只识别视频。特效研究使用配置中心的联网搜索开关。</p>
+    <p class="hint" id="extraction-style-help" hidden>生成制作教程和改进建议，不会直接生成视频。创作意图和工具推测会标明。DeepSeek 接收图片或视频采样帧，本地千问只识别视频。</p>
     <details id="extraction-extra" class="extraction-extra"><summary>更多选项</summary>
-      <label class="inline-option"><input type="checkbox" id="extraction-vision">按内容理解时补看视频画面里的演示</label>
+      <label class="inline-option"><input type="checkbox" id="extraction-vision">学内容时也看视频里的操作演示</label>
       <label class="inline-option"><input type="checkbox" id="extraction-preview">先识别并勾选素材</label>
       <label class="inline-option"><input type="checkbox" id="extraction-off">仅保存原始素材</label>
-      <label class="spaced-label" for="prompt-editor">本次侧重点（可选）</label><textarea id="prompt-editor" rows="2" maxlength="4000" placeholder="例如：重点拆解字幕动效和开场钩子" spellcheck="false"></textarea>
+      <label class="spaced-label" for="prompt-editor">本次侧重点（可选）</label><textarea id="prompt-editor" rows="2" maxlength="4000" placeholder="例如，保留课程里的每个案例，或教我用剪映做同款片头" spellcheck="false"></textarea>
     </details>
     <div class="dialog-actions"><button id="prompt-cancel" type="button" class="secondary">取消</button><button id="prompt-save" type="submit" class="primary">开始提取</button></div>
   </form></dialog>

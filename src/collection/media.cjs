@@ -21,7 +21,24 @@ const describeVisual = [
   '每张图都可描述字幕排版。标为已有本机 OCR 文字的帧只写位置、字形与层级，不抄文字，也不写「OCR 已确认」。其他帧可另列「画面文字」并原样短摘可辨内容。'
 ].join('\n');
 const describeProductionFrames = describeVisual + '\n' +
-  '逐帧记录可用于制作对照的细节：主体的画面锚点与占比、姿势和接触地面的位置、前后景关系、亮光和模糊的位置、字幕原句及同一时间的可读数值。相邻帧分别描述姿态和布局，再指出可以确认的状态差异。平台弹幕、水印与播放器控件若可辨认，勿当作原片字幕。';
+  '按关键帧编号和秒数逐张写，不能只总括。记录观众第一眼会看哪里，主体的锚点、大小、遮挡、明暗对比、图层关系、字幕与可读数值。' +
+  '演讲看机位、手势与辅助画面，录屏看操作对象与反馈，动效看起止形态和层次，片头片尾看如何引入和收束。重复帧可合并标明帧号范围。' +
+  '指出相邻样本的具体差异、易误读或被挡住的细节。区分作品和播放器控件、弹幕。不要猜作者动机、制作软件或视听同步。';
+
+// Spend the same 100-frame ceiling across the film. Reserve a closing sequence
+// instead of letting the last midpoint fall minutes before the end of long films.
+function productionTimes(duration) {
+  const end = Math.max(0, duration - .15);
+  if (duration <= 50) {
+    const times = Array.from({ length: Math.floor(Math.max(0, duration - .05) * 2) + 1 }, (_, i) => i / 2);
+    if (duration >= 1 && duration - times.at(-1) > .4 && times.length < 100) times.push(end);
+    return times;
+  }
+  const opening = Array.from({ length: 40 }, (_, i) => i / 2);
+  const middle = Array.from({ length: 50 }, (_, i) => 20 + i * (duration - 25) / 50);
+  const closing = Array.from({ length: 10 }, (_, i) => duration - 5 + i * (end - duration + 5) / 9);
+  return [...opening, ...middle, ...closing];
+}
 const visionMarker = (frame, index, video, ocrPaths) =>
   `${video ? `关键帧 ${index} · 视频时间 ${frame.time.toFixed(1)} 秒` : `原始图片 ${index}`} · ${ocrPaths.has(frame.frame) ? '已有本机 OCR 文字' : '无本机 OCR 文字'}`;
 class CollectionMedia {
@@ -232,15 +249,7 @@ class CollectionMedia {
   async extractFrames(asset, { signal, maxSide = 1024, style = false, directory = path.join(path.dirname(asset.path), style ? 'style-frames' : 'frames'), times } = {}) {
     fs.mkdirSync(directory, { recursive: true });
     const duration = asset.duration || 0;
-    if (!times && asset.kind === 'video' && style && duration > 0) {
-      const opening = Math.min(duration, 20);
-      const openingTimes = Array.from({ length: Math.ceil(opening * 2) }, (_, index) => index / 2)
-        .filter(time => time === 0 || time <= duration - .05);
-      const remaining = duration - opening;
-      const count = Math.min(60, Math.ceil(remaining / 8));
-      times = [...openingTimes, ...Array.from({ length: count }, (_, index) =>
-        Math.min(duration - .05, opening + (index + .5) * remaining / count)).filter(time => time >= opening)];
-    }
+    if (!times && asset.kind === 'video' && style && duration > 0) times = productionTimes(duration);
     const count = Math.min(60, Math.max(1, Math.ceil(duration / 30)));
     times ||= asset.kind === 'video' ? Array.from({ length: count }, (_, i) => Math.max(0, Math.min(duration - .05, i * duration / count))) : [0];
     const frames = [];
@@ -363,7 +372,9 @@ class CollectionMedia {
         const batch = frames.slice(i, i + batchSize);
         progress(`${engine === 'local' ? '本地千问' : 'DeepSeek'} 正在识别${asset.kind === 'video' ? '视频关键帧' : '图片'}：${i + 1} / ${frames.length}`);
         const options = { ocrPaths, offset: i, production: style && asset.kind === 'video' };
-        descriptions.push(engine === 'local' ? await this.localVision(batch, signal, progress, options) : await this.deepseekVision(config, asset, batch, signal, options));
+        const text = engine === 'local' ? await this.localVision(batch, signal, progress, options) : await this.deepseekVision(config, asset, batch, signal, options);
+        if (options.production && !text.trim()) throw Error(`关键帧 ${i + 1}–${i + batch.length} 未返回画面描述，请重试。`);
+        descriptions.push(options.production ? `关键帧 ${i + 1}–${i + batch.length}（采样）\n${text}` : text);
       }
     }
     const description = descriptions.join('\n\n').trim();
