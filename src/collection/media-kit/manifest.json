@@ -2,8 +2,9 @@
   "repository": "https://github.com/SongJohnHannah/media-kit",
   "version": "1.5.3",
   "license": "MIT",
-  "commit": "520381aac367e73abd789b168c8974d35659a7ac",
+  "commit": "195f0303db33035f57ecec0f3abecefae5bda80d",
   "files": {
+    "bin/bilibili-plugins/mediakit/yt_dlp_plugins/extractor/mediakit_bilibili.py": "96bb6b3ce92ae9ada1d3844ee9e5d4364d0f87dac2143fbafdb54240f804602f",
     "index.ts": "b33508d4dad49d62206286e3da853a81b2d6d6d924fe1bf6045403f0bedc7f31",
     "audio-extract.ts": "862e0f8103d6555f1c2a7f6ba718176a6ebdca52cfd96e299198ee6195643b75",
     "transcribe.ts": "b92472056470036e140cba4820c2498145beb4552c702baa1bcfecdcc40176dc",
@@ -15,7 +16,8 @@
     "resolve-bin.ts": "97f2df808e47ea8ccf38028384508e5ad004cea22e451d42c7dd7db71add8cb7",
     "safe-path.ts": "d3710685884cd5a4e6adf88e6081b240275f3f08e8aad1fcf625ea4c898d9f24",
     "utils.ts": "808836e22651e2938cd15e95724c856e3419ad37214378037cc9dab1e0d30c2f",
-    "videodl-tool.ts": "971219fc0be1f2f361c2e7c101658d79fb18475ef312b61a1515ffaae0e68561",
-    "ytdlp-tool.ts": "b3703719203ec509e5cc6d6f2c38584ca253020a041ebaabcab826468d03d418"
+    "bilibili.ts": "f3d9cea44255815ce77ed4c08f0109811055363c815455fd391e38c75536d320",
+    "videodl-tool.ts": "7b160c11f4f496be9d5d23ef9d107d19497b52bc214038458ca6ecb5b960fb29",
+    "ytdlp-tool.ts": "1087764ca838a94076e0934e6b4b636251edd46e3eb8329734f7c7162ab56aac"
   }
 }

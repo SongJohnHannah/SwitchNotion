@@ -12,21 +12,28 @@ const target = path.resolve(import.meta.dirname, '../src/collection/media-kit');
 const requireSource = createRequire(path.join(source, 'package.json'));
 const ts = requireSource('typescript');
 const files = ['index', 'audio-extract', 'transcribe', 'cdp-client', 'cdp-scrape-tool', 'compressor',
-  'domain-utils', 'network-policy', 'resolve-bin', 'safe-path', 'utils', 'videodl-tool', 'ytdlp-tool'];
+  'domain-utils', 'network-policy', 'resolve-bin', 'safe-path', 'utils', 'bilibili', 'videodl-tool', 'ytdlp-tool'];
+const plugin = 'bilibili-plugins/mediakit/yt_dlp_plugins/extractor/mediakit_bilibili.py';
 const { version, license } = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
 const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 let commit;
 try {
   if (path.relative(source, git('rev-parse', '--show-toplevel')) === '') {
-    git('diff', '--quiet', 'HEAD', '--', 'package.json', ...files.map(name => `src/${name}.ts`));
+    git('diff', '--quiet', 'HEAD', '--', 'package.json', 'bin/' + plugin, ...files.map(name => `src/${name}.ts`));
     commit = git('rev-parse', 'HEAD');
   }
 } catch { /* Non-Git and modified sources can still be identified by their file hashes. */ }
 const manifest = { repository: 'https://github.com/SongJohnHannah/media-kit', version, license, ...(commit ? { commit } : {}), files: {} };
 fs.mkdirSync(target, { recursive: true });
+const extractor = fs.readFileSync(path.join(source, 'bin', plugin), 'utf8').replaceAll('\r\n', '\n');
+manifest.files['bin/' + plugin] = createHash('sha256').update(extractor).digest('hex');
+fs.mkdirSync(path.dirname(path.join(target, plugin)), { recursive: true });
+fs.writeFileSync(path.join(target, plugin), extractor);
 for (const name of files) {
   let text = fs.readFileSync(path.join(source, 'src', name + '.ts'), 'utf8').replaceAll('\r\n', '\n');
   manifest.files[name + '.ts'] = createHash('sha256').update(text).digest('hex');
+  if (name === 'bilibili') text = text.replace('// Both src/ and the built dist/ sit alongside the packaged bin/ directory.\n', '')
+    .replace('../bin/bilibili-plugins/', './bilibili-plugins/');
   if (name === 'index') text = text.replace(/export \{\s*browserCdpUrl,[\s\S]*?from "\.\/playwright-client\.js";/, '');
   if (['index', 'cdp-scrape-tool', 'videodl-tool', 'ytdlp-tool'].includes(name)) {
     const settings = name === 'index' || name === 'videodl-tool' ? '{ video: true }' : '';
@@ -62,7 +69,6 @@ for (const name of files) {
     text = text.replace('if (params.cookieFilePath)', 'if (process.env.MEDIAKIT_PROXY_URL) args.push("--proxy", process.env.MEDIAKIT_PROXY_URL);\n  if (params.cookieFilePath)');
     text = text.replace('const YTDLP_TIMEOUT_MS = 300_000;', 'const YTDLP_TIMEOUT_MS = 2_280_000;');
     text = text.replace('"--no-warnings",', '"--no-warnings", "--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2", "--concurrent-fragments", "4", "--abort-on-unavailable-fragments",');
-    text = text.replace('"--no-warnings",', '"--no-warnings", "--encoding", "utf-8",');
     text = text.replace('"%(title)s.%(ext)s"', '"media.%(ext)s"');
     if (name === 'ytdlp-tool') text = text.replace('let result = await runYtdlp(params);', 'const initialCookie = await getCookiesFile(options?.browserBaseUrl, params.url);\n  let result;\n  try { result = await runYtdlp({ ...params, cookieFilePath: initialCookie || params.cookieFilePath }); }\n  finally { if (initialCookie) try { fs.unlinkSync(initialCookie); } catch {} }');
     if (name === 'videodl-tool') text = text.replace(/else\s*\{\s*try\s*\{\s*fs.unlinkSync\(standaloneAudioPath\);[\s\S]*?standaloneAudioPath = undefined;\s*}/, 'else { return { ok: false, method: "none", files: [], error: "独立音轨合并未完成，已保留原始文件。", durationMs: Date.now() - start }; }');
