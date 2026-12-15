@@ -4,6 +4,7 @@ const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
 const { createDesktopPlatform } = require('./platform/index.cjs');
 const { ClientUpdate } = require('./client-update.cjs');
+const checklist = require('./update-checklist.cjs');
 class UpdateService {
   constructor({ root, projectDirectory = process.env.NOTION_SWITCH_PROJECT || path.resolve(root, '..'), platform = createDesktopPlatform(), isBusy = () => false, getCompatibility = () => ({}), onRestart = () => {}, spawnImpl = spawn, load, clientUpdates } = {}) {
     this.platform = platform;
@@ -15,8 +16,16 @@ class UpdateService {
     this.load = load || (() => import(pathToFileURL(path.join(this.projectDirectory, 'scripts', 'runtime-update.mjs')).href));
   }
   async request(action, input = {}) {
-    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length || !['update.status', 'update.apply', 'update.rollback', 'update.client'].includes(action)) return { ok: false, error: '无法识别这项更新操作。' };
+    if (!input || typeof input !== 'object' || Array.isArray(input) || !['update.status', 'update.apply', 'update.rollback', 'update.client', 'update.checklist', 'update.checklist.mark'].includes(action) ||
+      (action === 'update.checklist.mark' ? Object.keys(input).length !== 3 : Object.keys(input).length)) return { ok: false, error: '无法识别这项更新操作。' };
     try {
+      if (action === 'update.checklist' || action === 'update.checklist.mark') {
+        const last = this.clientUpdates.last();
+        const marking = action === 'update.checklist.mark';
+        if (marking && this.updating) throw Error('更新检查仍在进行。');
+        const report = marking ? checklist.markChecklist(this.root, input, last) : checklist.readChecklist(this.root);
+        return { ok: true, result: { report, last, active: this.updating } };
+      }
       if (action === 'update.client') return await this.updateClient();
       const module = await this.load();
       if (action === 'update.status') {
@@ -52,9 +61,8 @@ class UpdateService {
       const plan = await this.clientUpdates.prepare();
       if (!plan.available && !await this.needsClientRestart()) { this.updating = false; return { ok: true, result: { message: 'Switch Notion 已是最新代码，无需重启。' } }; }
       if (this.isBusy()) throw Error('更新已下载，请先结束正在进行的录音或任务，再点击更新。');
-      await this.startWorker('client', [plan.before, plan.after]);
-      this.onRestart();
-      return { ok: true, result: { message: '更新已下载，即将自动重启 Switch Notion 并接入新代码。' } };
+      await this.startWorker('client-live', [plan.before, plan.after]);
+      return { ok: true, result: { message: '更新已下载。请查看功能检查进度，自动测试通过后会重启。' } };
     } catch (error) {
       this.updating = false; this.clientUpdates.save('blocked', error.message); throw error;
     }
@@ -71,7 +79,26 @@ class UpdateService {
         env: { ...process.env, NOTION_SWITCH_ROOT: this.root, NOTION_SWITCH_PROJECT: this.projectDirectory },
         windowsHide: true, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
       let done = false;
-      const finish = ok => { if (done) return; done = true; clearTimeout(timer); child.removeAllListeners('message'); child.removeAllListeners('exit'); child.on('error', () => {}); if (child.connected) child.disconnect(); child.unref(); ok ? resolve() : reject(Error('helper unavailable')); };
+      const live = mode === 'client-live';
+      const finish = ok => {
+        if (done) return;
+        done = true; clearTimeout(timer);
+        child.removeAllListeners('message'); child.removeAllListeners('exit'); child.on('error', () => {});
+        if (live && ok) {
+          child.once('message', value => {
+            if (value?.restart !== true || !child.connected) return;
+            const allowed = !this.isBusy();
+            child.send({ restart: allowed }, error => { if (allowed && !error) this.onRestart(); });
+          });
+          child.once('exit', () => {
+            this.updating = false;
+            const last = this.clientUpdates.last?.();
+            if (['applying', 'testing', 'downloaded'].includes(last?.status)) this.clientUpdates.save('blocked', '更新检查中断，请重新尝试。', last);
+          });
+        } else if (child.connected) child.disconnect();
+        child.unref();
+        ok ? resolve() : reject(Error('helper unavailable'));
+      };
       const timer = setTimeout(() => finish(false), 10000);
       child.once('error', () => finish(false)); child.once('exit', () => finish(false)); child.once('message', value => finish(value?.ready === true));
     });

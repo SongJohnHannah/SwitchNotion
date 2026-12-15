@@ -136,6 +136,16 @@
           <progress id="client-update-progress" max="100" value="0" aria-label="更新进度" hidden></progress>
           <div class="form-actions"><button id="update-switch-notion" class="button primary">更新 Switch Notion</button></div>
           <div id="client-updates-result" class="inline-result" role="status" hidden></div>
+          <section id="update-checklist" class="update-checklist" aria-labelledby="update-checklist-title" hidden>
+            <h3 id="update-checklist-title">功能检查清单</h3>
+            <p id="update-checklist-progress" class="field-help" role="status"></p>
+            <div class="update-checklist-scroll">
+              <table>
+                <thead><tr><th scope="col">功能</th><th scope="col">自动检查</th><th scope="col">实机验收</th></tr></thead>
+                <tbody id="update-checklist-rows"></tbody>
+              </table>
+            </div>
+          </section>
         </div>
         <div id="updates-card" class="provider-card">
           <h2 id="updates-title">正在检查版本…</h2><p id="updates-versions" class="dialog-description"></p>

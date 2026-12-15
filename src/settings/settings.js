@@ -481,21 +481,100 @@ async function checkUpdates() {
   $('update-switch-notion').disabled = client?.supported === false;
   $('update-switch-notion').dataset.unavailable = String(client?.supported === false);
   if (client?.last) result('client-updates-result', client.last.message, ['blocked', 'restored'].includes(client.last.status));
-  if (['checking', 'downloaded', 'applying', 'testing'].includes(client?.last?.status) && Date.now() - Date.parse(client.last.checkedAt) < 120000) {
-    clientUpdatePoll = setTimeout(() => { if (!busy && !$('updates-view').hidden) void checkUpdates(); }, 2000);
-  }
+  if (api.updateChecklist) void refreshUpdateChecklist();
   $('updates-versions').textContent = '本机原版 ' + info.originalVersion + ' · 当前原型 ' + info.prototypeVersion;
   const automatic = info.automaticCompatibility;
   $('updates-web').textContent = automatic ? '网页自动适配已开启 · 本次检查 ' + automatic.checked + ' 个脚本 · 通过 ' + automatic.passed + ' 个（自动识别 ' + automatic.adapted + '）· 不兼容 ' + automatic.blocked + ' 个' : '网页模块加载时自动检查。';
   $('updates-message').textContent = info.message; $('rollback-update').hidden = !info.previousVersion;
   result('updates-result', info.lastResult || '', ['blocked', 'held'].includes(info.lastStatus));
 }
+
+let checklistSignature;
+const checklistStatuses = { pending: '— 等待检查', running: '◌ 检查中', passed: '✓ 通过', failed: '× 失败', partial: '— 部分用例跳过', skipped: '— 无已运行用例' };
+function renderUpdateChecklist({ report, last, active }) {
+  const button = $('update-switch-notion');
+  button.disabled = active || busy || button.dataset.unavailable === 'true';
+  const progress = $('client-update-progress');
+  progress.hidden = !active;
+  const panel = $('update-checklist');
+  panel.hidden = !report && !active;
+  if (!report && !active) return;
+  const allowMark = !active && last?.status === 'applied' && last.after === report?.target;
+  const visibleReport = active && last?.after !== report?.target ? null : report;
+  const signature = JSON.stringify([visibleReport, allowMark, active, last?.status]);
+  if (signature === checklistSignature) return;
+  checklistSignature = signature;
+  const tbody = $('update-checklist-rows'), summary = $('update-checklist-progress');
+  if (!visibleReport) {
+    progress.value = 0;
+    summary.textContent = '正在检查可用版本…'; tbody.replaceChildren(); return;
+  }
+  const { rows, id, target } = visibleReport;
+  const automatic = rows.filter(row => !['pending', 'running'].includes(row.auto)).length;
+  const manual = rows.filter(row => row.scenario);
+  const done = manual.filter(row => row.manual !== 'pending').length;
+  const failed = rows.filter(row => row.auto === 'failed' || row.manual === 'failed').length;
+  progress.value = Math.round(100 * automatic / rows.length);
+  const platform = visibleReport.platform === 'darwin' ? 'Mac' : 'Windows';
+  const running = rows.find(row => row.auto === 'running');
+  summary.textContent = `${platform} · ${target.slice(0, 7)} · 自动已处理 ${automatic}/${rows.length} · 实机已验收 ${done}/${manual.length}${failed ? ` · ${failed} 项失败` : ''}${running ? ` · 正在检查${running.name}` : ''}`;
+  const focused = document.activeElement?.dataset?.checklistKey;
+  tbody.replaceChildren(...rows.map(row => {
+    const tr = element('tr'); tr.dataset.state = row.auto;
+    const name = element('th', '', row.name); name.scope = 'row';
+    if (row.scenario) name.append(element('p', 'field-help', row.scenario));
+    const auto = element('td');
+    auto.append(element('span', 'checklist-status', checklistStatuses[row.auto]));
+    if (row.passed || row.failed || row.skipped) auto.append(element('p', 'field-help', `${row.passed || 0} 通过 · ${row.failed || 0} 失败 · ${row.skipped || 0} 跳过`));
+    const manualCell = element('td'); manualCell.dataset.state = row.manual;
+    manualCell.append(element('span', 'checklist-status', row.scenario ? row.manual === 'pending' ? '— 待实测' : checklistStatuses[row.manual] : '—'));
+    if (row.scenario && allowMark) for (const [value, text] of [['passed', '✓'], ['failed', '×'], ['pending', '清除']]) {
+      if (value === 'pending' && row.manual === 'pending') continue;
+      const mark = element('button', 'checklist-mark', text); mark.type = 'button';
+      mark.dataset.checklistKey = row.id + ':' + value;
+      mark.setAttribute('aria-label', `${row.name} ${value === 'pending' ? '清除验收结果' : checklistStatuses[value]}`);
+      mark.addEventListener('click', async () => {
+        mark.disabled = true;
+        try {
+          const response = await api.markUpdateCheck({ reportId: id, featureId: row.id, status: value });
+          if (response.ok) renderUpdateChecklist(response.result); else toast(response.error, 'error');
+        } catch { toast('验收结果保存失败，请重试。', 'error'); }
+        finally { mark.disabled = false; }
+      });
+      manualCell.append(mark);
+    }
+    tr.append(name, auto, manualCell); return tr;
+  }));
+  if (focused) [...tbody.querySelectorAll('button')].find(mark => mark.dataset.checklistKey === focused)?.focus();
+}
+
+async function refreshUpdateChecklist() {
+  clearTimeout(clientUpdatePoll);
+  const response = await api.updateChecklist();
+  if (!response.ok || $('updates-view').hidden) return;
+  const update = response.result;
+  renderUpdateChecklist(update);
+  if (update.last) result('client-updates-result', update.last.message, ['blocked', 'restored'].includes(update.last.status));
+  const restarting = update.last?.status === 'applying' && Date.now() - Date.parse(update.last.checkedAt) < 60000;
+  if (update.active || restarting) clientUpdatePoll = setTimeout(() => void refreshUpdateChecklist(), 500);
+}
+
 $('update-switch-notion').addEventListener('click', () => operation($('client-updates-card'), async () => {
   await flushPreferences();
   const button = $('update-switch-notion'); button.textContent = '正在更新…';
   result('client-updates-result', '正在检查是否有可用更新，请稍候…');
-  try { const r = await api.updateSwitchNotion(); result('client-updates-result', r.ok ? r.result.message : r.error, !r.ok); }
-  finally { button.textContent = '更新 Switch Notion'; }
+  let accepted = false;
+  try {
+    const pending = api.updateSwitchNotion();
+    if (api.updateChecklist) clientUpdatePoll = setTimeout(() => void refreshUpdateChecklist(), 250);
+    const r = await pending;
+    accepted = r.ok;
+    result('client-updates-result', r.ok ? r.result.message : r.error, !r.ok);
+  } finally {
+    button.textContent = '更新 Switch Notion';
+    clearTimeout(clientUpdatePoll);
+    if (accepted && api.updateChecklist) clientUpdatePoll = setTimeout(() => void refreshUpdateChecklist(), 0);
+  }
 }));
 $('check-updates').addEventListener('click', () => operation($('updates-card'), checkUpdates));
 $('apply-update').addEventListener('click', () => operation($('updates-card'), async () => { await flushPreferences(); const r = await api.updateNotion(); result('updates-result', r.ok ? r.result.message : r.error, !r.ok); }));

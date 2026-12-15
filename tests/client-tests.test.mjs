@@ -52,3 +52,15 @@ test('a project without tests is reported instead of silently passing an update'
   assert.equal(result.missing, true);
   assert.equal(result.ok, false);
 });
+
+test('the live checklist reports ordered groups separately and keeps running after a failure', async t => {
+  const f = project(t, "import test from 'node:test'; test('fallback', () => {});\n");
+  fs.writeFileSync(path.join(f.directory, 'tests', 'provider.test.mjs'), "import test from 'node:test'; test('bad', () => { throw Error('fixture failure'); });\n");
+  fs.writeFileSync(path.join(f.directory, 'tests', 'meeting-summary.test.mjs'), "import test from 'node:test'; test('ok', () => {}); test.skip('physical microphone', () => {});\n");
+  const events = [];
+  const result = await runProjectTests({ project: f.directory, root: f.root, onGroup: (id, state) => events.push([id, state]) });
+  assert.equal(result.ok, false);
+  assert.deepEqual(events.filter(([id]) => ['chat', 'meeting', 'other'].includes(id)).map(([id, state]) => [id, state.auto]),
+    [['chat', 'running'], ['chat', 'failed'], ['meeting', 'running'], ['meeting', 'partial'], ['other', 'running'], ['other', 'passed']]);
+  assert.equal(events.find(([id, state]) => id === 'meeting' && state.auto === 'partial')[1].skipped, 1);
+});

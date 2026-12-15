@@ -112,10 +112,18 @@ test('updates run the project test suite after merging and report progress', asy
   const f = fixture(t); f.publish(); const plan = await f.client.prepare(), events = [];
   assert.equal(f.client.last().status, 'downloaded'); assert.equal(f.client.last().progress, 30);
   const ok = await applyClientUpdate({ project: f.project, root: f.root, plan, client: f.client,
-    runTests: async ({ project }) => { events.push(['tests', f.git(project, ['rev-parse', 'HEAD'])]); return { ok: true }; },
+    runTests: async ({ project, onGroup }) => {
+      events.push(['tests', f.git(project, ['rev-parse', 'HEAD'])]);
+      onGroup('meeting', { auto: 'running' });
+      const report = JSON.parse(fs.readFileSync(path.join(f.root, 'update-checklist.local.json'), 'utf8'));
+      assert.equal(report.rows.find(row => row.id === 'meeting').auto, 'running');
+      onGroup('meeting', { auto: 'passed', passed: 2 });
+      return { ok: true };
+    },
+    beforeRestart: async () => { events.push(['ready']); },
     start: async checking => { events.push(['start', checking]); } });
   assert.equal(ok, true);
-  assert.deepEqual(events, [['tests', plan.after], ['start', true]]);
+  assert.deepEqual(events, [['tests', plan.after], ['ready'], ['start', true]]);
   assert.equal(f.client.last().status, 'applied'); assert.equal(f.client.last().progress, 100);
 });
 test('a failing test suite restores the previous code and relaunches it', async t => {

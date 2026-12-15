@@ -57,6 +57,7 @@ const { LocalDocumentUploads, prefix: localDocumentUploadPrefix, previewPrefix: 
 const { createNativeAttachmentAdapter } = require('./native-attachments.cjs');
 const { LocalInlineDocuments, uploadPrefix: inlineDocumentUploadPrefix, referencePrefix: inlineDocumentReferencePrefix } = require('./local-inline-documents.cjs');
 const { generateAiBlock } = require('./native-ai-block.cjs');
+const { chineseTarget, translatePage } = require('./native-page-translation.cjs');
 const { NativeAutofillStore } = require('./native-autofill-store.cjs');
 const { createAutofillJobs, isLocalId: isLocalAutofillId } = require('./native-autofill-jobs.cjs');
 const { createNativeBuildService } = require('./native-build-service.cjs');
@@ -163,9 +164,10 @@ const localInlineDocuments = new LocalInlineDocuments({ root, store: localDocume
   mock.reserveInlineUpload(scope);
 } });
 let recordings;
+let activePageTranslations = 0;
 const settings = setupSettings({ root, platform, webSources, memory, extensions, backgroundAgents, transfer, mediaUpload: media.upload,
   mediaFallback: () => mediaFallbackAt > 0 && Date.now() - mediaFallbackAt < 2 * 60 * 1000,
-  isBusy: () => selectionChat.active || nativeWriter.active > 0 || calendarWrites.active > 0 || databaseWizard.service.active > 0 || backgroundAgents.active > 0 || mock.status().activeTurns > 0 || databaseBuild.active > 0 || autofill.active > 0 || meetingSummaries.active > 0 || recordings?.active > 0, getCompatibility: () => compatibility });
+  isBusy: () => selectionChat.active || activePageTranslations > 0 || nativeWriter.active > 0 || calendarWrites.active > 0 || databaseWizard.service.active > 0 || backgroundAgents.active > 0 || mock.status().activeTurns > 0 || databaseBuild.active > 0 || autofill.active > 0 || meetingSummaries.active > 0 || recordings?.active > 0, getCompatibility: () => compatibility });
 setupThinkingMenu({ ipcMain, isWorkspaceContents: contents => !isSettings(contents), request: settings.deepseekThinking });
 const mediaTranscripts = settings.mediaTranscripts;
 recordings = new MeetingRecordings({ root, provider: settings.speech.provider, enabled: () => settings.speech.autoAttachAudio,
@@ -357,6 +359,25 @@ async function route(request, passthrough, ses) {
     }
     return adapted.response;
   }
+  if (isNotion(url.hostname) && url.pathname.includes('/api/') && endpoint === 'translatePage' && request.method === 'POST' && provider.status().mode === 'deepseek') {
+    try {
+      const input = await request.clone().json(), target = chineseTarget(input?.targetLanguage);
+      if (!target) return passthrough(request);
+      if (settings.isLoginSyncing()) return json({ message: '本机登录同步正在准备重启，请等待重新打开后继续。' }, 409);
+      const spaceId = uuid(input.pagePointer?.spaceId), header = request.headers.get('x-notion-space-id');
+      if (!spaceId || header && uuid(header) !== spaceId) return json({ message: '整页翻译的工作区不匹配，请刷新页面。' }, 400);
+      const store = meetingBridge.forRequest(request, ses, spaceId);
+      activePageTranslations++;
+      const result = await translatePage({ pointer: input.pagePointer, target, store, provider, signal: request.signal })
+        .finally(() => { activePageTranslations--; });
+      log({ type: 'local-page-translated', blocks: Object.keys(result.translatedBlockMap).length });
+      return json(result);
+    } catch (error) {
+      log({ type: 'local-page-translation-failed', reason: request.signal.aborted ? 'cancelled' : 'translation_failed' });
+      const message = error.message?.startsWith('整页翻译：') ? error.message : '整页翻译未完成，请检查当前页面权限和 DeepSeek 配置。';
+      return json({ name: 'NotionSwitchPageTranslation', message }, 400);
+    }
+  }
   if (isNotion(url.hostname) && url.pathname.includes('/api/') && endpoint === 'generateAiBlock' && provider.status().mode === 'deepseek') {
     try {
       const input = await request.clone().json(), spaceId = uuid(input?.blockPointer?.spaceId);
@@ -491,7 +512,7 @@ const server = http.createServer(async (req, res) => {
   if (req.url === '/status' && req.method === 'GET') {
     const state = mock.status(), speechBusy = settings.speech.provider.leases > 0 || settings.speech.provider.status().busy || nativeSpeech.connections.size > 0;
     res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), windows: BrowserWindow.getAllWindows().map(win => ({ visible: win.isVisible(), minimized: win.isMinimized(), destroyed: win.isDestroyed() })), ...state,
-      activeTurns: state.activeTurns + (selectionChat.active ? 1 : 0) + nativeWriter.active + databaseBuild.active + databaseWizard.service.active + calendarWrites.active + autofill.active + (speechBusy ? 1 : 0) + meetingSummaries.active + recordings.active + backgroundAgents.active + (settings.mediaTranscripts?.pending || 0) + (settings.mediaTranscripts?.ocr?.pending || 0) + (settings.mediaTranscripts?.ocr?.preparing ? 1 : 0) + (settings.collection?.service.active || 0), nativeWriter: { active: nativeWriter.active }, databaseWizard: { active: databaseWizard.service.active, available: databaseWizard.service.available }, calendarWrites: { active: calendarWrites.active, available: calendarWrites.available }, databaseBuild: { active: databaseBuild.active, available: databaseBuild.available }, autofill: { active: autofill.active, available: autofill.available }, collection: settings.collection?.status(), meetingSummaries: meetingSummaries.status(), meetingContexts: meetingBridge.contexts.length,
+      activeTurns: state.activeTurns + activePageTranslations + (selectionChat.active ? 1 : 0) + nativeWriter.active + databaseBuild.active + databaseWizard.service.active + calendarWrites.active + autofill.active + (speechBusy ? 1 : 0) + meetingSummaries.active + recordings.active + backgroundAgents.active + (settings.mediaTranscripts?.pending || 0) + (settings.mediaTranscripts?.ocr?.pending || 0) + (settings.mediaTranscripts?.ocr?.preparing ? 1 : 0) + (settings.collection?.service.active || 0), nativeWriter: { active: nativeWriter.active }, databaseWizard: { active: databaseWizard.service.active, available: databaseWizard.service.available }, calendarWrites: { active: calendarWrites.active, available: calendarWrites.available }, databaseBuild: { active: databaseBuild.active, available: databaseBuild.available }, autofill: { active: autofill.active, available: autofill.available }, collection: settings.collection?.status(), meetingSummaries: meetingSummaries.status(), meetingContexts: meetingBridge.contexts.length,
       compatibility, notion: workspace.status(), settings: settings.status(), speech: { ...settings.speech.status(), native: nativeSpeech.status() } }));
   }
   else if (req.url === '/collection/open' && req.method === 'POST') {

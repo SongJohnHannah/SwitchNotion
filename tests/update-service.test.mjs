@@ -7,15 +7,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import platformModule from '../src/platform/index.cjs';
 const { UpdateService } = createRequire(import.meta.url)('../src/update-service.cjs');
+const { beginChecklist } = createRequire(import.meta.url)('../src/update-checklist.cjs');
 function fixture(t, extra = {}) {
   const parent = path.resolve('.notion-switch'), root = fs.mkdtempSync(path.join(parent, 'test-update-service-'));
   t.after(() => { assert.equal(path.dirname(root), parent); fs.rmSync(root, { recursive: true, force: true }); });
   fs.writeFileSync(path.join(root, 'launcher.local.json'), JSON.stringify({ nodeExecutable: process.execPath }));
-  let restarted = false; const calls = [];
+  let restarted = false; const calls = [], workers = [];
   const service = new UpdateService({ root, load: async () => ({ updateStatus: () => ({ compatible: true, available: true, previousVersion: '7.40.0', message: 'fixture' }) }), onRestart: () => { restarted = true; }, spawnImpl: (exe, args, options) => {
-    calls.push({ exe, args, options }); const child = new EventEmitter(); child.connected = true; child.disconnect = () => {}; child.unref = () => {}; queueMicrotask(() => child.emit('message', { ready: true })); return child;
+    calls.push({ exe, args, options });
+    const child = new EventEmitter(); child.connected = true;
+    child.disconnect = () => {}; child.unref = () => {};
+    child.send = (value, done) => { child.response = value; done(); };
+    workers.push(child);
+    queueMicrotask(() => child.emit('message', { ready: true })); return child;
   }, ...extra });
-  return { service, calls, restarted: () => restarted };
+  return { service, calls, workers, restarted: () => restarted };
 }
 test('the configuration update action launches a fixed local helper and restarts only after its ready acknowledgement', async t => {
   const f = fixture(t); const result = await f.service.request('update.apply'); assert.equal(result.ok, true);
@@ -64,9 +70,12 @@ test('Switch Notion code updates use their own action and fixed revisions withou
   const f = fixture(t, { load: async () => { throw Error('official Notion update must not be required'); }, clientUpdates: {
     prepare: async () => ({ before, after, available: true }), save() {}
   } });
-  assert.equal((await f.service.request('update.client')).ok, true); assert.equal(f.restarted(), true);
-  assert.deepEqual(f.calls[0].args.slice(1), ['client', String(process.pid), before, after]);
+  assert.equal((await f.service.request('update.client')).ok, true); assert.equal(f.restarted(), false);
+  assert.deepEqual(f.calls[0].args.slice(1), ['client-live', String(process.pid), before, after]);
   assert.equal(f.calls[0].options.env.NOTION_SWITCH_ROOT, f.service.root);
+  f.workers[0].emit('message', { restart: true });
+  assert.deepEqual(f.workers[0].response, { restart: true });
+  assert.equal(f.restarted(), true);
 });
 test('current code, download failures, active recordings and tasks started during downloading never restart the app', async t => {
   const current = fixture(t, { clientUpdates: { prepare: async () => ({ available: false }), save() {} } });
@@ -84,7 +93,35 @@ test('already downloaded code is still connected and restarted when the running 
   const f = fixture(t, { clientUpdates: { prepare: async () => ({ before: head, after: head, available: false }), save() {} } });
   f.service.needsClientRestart = async () => true;
   const result = await f.service.request('update.client'); assert.equal(result.ok, true);
-  assert.equal(f.restarted(), true); assert.equal(f.calls[0].args[1], 'client');
+  assert.equal(f.restarted(), false); assert.equal(f.calls[0].args[1], 'client-live');
+  f.workers[0].emit('message', { restart: true });
+  assert.equal(f.restarted(), true);
+});
+
+test('an active task blocks the restart after checks, and the manual checklist keeps its own result', async t => {
+  const before = 'a'.repeat(40), after = 'b'.repeat(40);
+  let busy = false, last = { status: 'testing', after };
+  const f = fixture(t, { isBusy: () => busy, clientUpdates: {
+    prepare: async () => ({ before, after, available: true }), last: () => last, save() {}
+  } });
+  const report = beginChecklist(f.service.root, { before, after });
+  assert.equal((await f.service.request('update.client')).ok, true);
+  const mark = { reportId: report.id, featureId: 'meeting', status: 'failed' };
+  assert.equal((await f.service.request('update.checklist.mark', mark)).ok, false);
+  busy = true;
+  f.workers[0].emit('message', { restart: true });
+  assert.deepEqual(f.workers[0].response, { restart: false });
+  assert.equal(f.restarted(), false);
+  last = { status: 'restored', after };
+  f.workers[0].emit('exit', 1);
+  assert.equal(f.service.updating, false);
+  assert.equal((await f.service.request('update.checklist.mark', mark)).ok, false);
+  last = { status: 'applied', after };
+  assert.equal((await f.service.request('update.checklist.mark', mark)).ok, true);
+  const saved = (await f.service.request('update.checklist')).result.report;
+  assert.equal(saved.rows.find(row => row.id === 'meeting').manual, 'failed');
+  assert.equal(saved.rows.find(row => row.id === 'meeting').auto, 'pending');
+  assert.equal((await f.service.request('update.checklist.mark', { ...mark, reportId: 'old' })).ok, false);
 });
 
 test('an update helper started from the runtime releases that directory for the Windows swap', { skip: process.platform !== 'win32' }, async t => {
