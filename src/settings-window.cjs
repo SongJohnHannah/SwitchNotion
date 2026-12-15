@@ -19,7 +19,7 @@ function createAuxiliaryWindow(options) {
   try { const window = new BrowserWindow(options); settingsContents.add(window.webContents); return window; }
   finally { constructingSettings = false; }
 }
-function setupSettings({ root, platform = createDesktopPlatform(), isBusy = () => false, getCompatibility = () => ({}), speech, webSources, memory, extensions, backgroundAgents, transfer, mediaUpload, mediaFallback }) {
+function setupSettings({ root, platform = createDesktopPlatform(), openNotion, isBusy = () => false, getCompatibility = () => ({}), speech, webSources, memory, extensions, backgroundAgents, transfer, mediaUpload, mediaFallback }) {
   const service = new SettingsService({ root, webSources, memory, extensions, backgroundAgents, transfer, mediaFallback });
   app.on('will-quit', () => service.webSources.close());
   speech ||= new SpeechSettings({ root, isBusy });
@@ -52,22 +52,6 @@ function setupSettings({ root, platform = createDesktopPlatform(), isBusy = () =
   const updates = new UpdateService({ root, platform, getCompatibility, isBusy: () => isBusy() || login.syncing, onRestart: () => setTimeout(() => app.quit(), 300) });
   const file = path.join(__dirname, 'settings', 'index.html'), url = pathToFileURL(file).href;
   let window, tray;
-  async function openNotion() {
-    await app.whenReady();
-    let main = BrowserWindow.getAllWindows().find(w => !isSettings(w.webContents));
-    if (!main) {
-      // On Mac, emitting the JS event alone does not make a background app
-      // active. Focus the native application before asking it for a window.
-      if (platform.id === 'darwin') app.focus({ steal: true });
-      app.emit('activate', {}, false);
-      await new Promise(resolve => setTimeout(resolve, 300));
-      main = BrowserWindow.getAllWindows().find(w => !isSettings(w.webContents));
-    }
-    if (!main) return false;
-    if (main.isMinimized()) main.restore(); main.show(); main.focus();
-    return true;
-  }
-  app.on('notion-switch:open-main', () => void openNotion());
   async function open() {
     await app.whenReady();
     if (window && !window.isDestroyed()) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); return; }
@@ -141,7 +125,7 @@ function setupSettings({ root, platform = createDesktopPlatform(), isBusy = () =
       }
     }
   }).catch(() => {});
-  return { open, openNotion, speech, collection, mediaTranscripts, updateStatus: () => updates.request('update.status'), isLoginSyncing: () => login.syncing || updates.updating,
+  return { open, speech, collection, mediaTranscripts, updateStatus: () => updates.request('update.status'), isLoginSyncing: () => login.syncing || updates.updating,
     deepseekThinking: input => service.request(Object.hasOwn(input, 'effort') ? 'deepseek.thinking.save' : 'deepseek.thinking', input), status: () => {
     const opened = !!window && !window.isDestroyed(), prefs = opened ? window.webContents.getLastWebPreferences() : null;
     return { available: true, open: opened, ...(prefs ? { contextIsolation: prefs.contextIsolation, sandbox: prefs.sandbox, nodeIntegration: prefs.nodeIntegration } : {}) };

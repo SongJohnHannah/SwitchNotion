@@ -42,9 +42,9 @@ export async function waitForRuntime({ root, pid, timeoutMs = 15000, requireVisi
         if (response.ok) {
           const status = await response.json();
           onObservation({ state: 'status', pid, reportedPid: status.pid, ready: !!status.appReady,
-            windows: status.windows?.map(window => ({ visible: window.visible, minimized: window.minimized, destroyed: window.destroyed })) });
+            windows: status.windows?.map(window => ({ visible: window.visible, minimized: window.minimized, destroyed: window.destroyed, quickSearch: window.quickSearch })) });
           if (status.pid === pid && status.appReady) {
-            if (status.windows?.some(window => !window.destroyed &&
+            if (status.windows?.some(window => !window.destroyed && !window.quickSearch &&
               (!requireVisibleWindow || window.visible === true && !window.minimized))) return true;
             if (activationAttempts < 3 && Date.now() >= nextActivation) {
               activationAttempts++; nextActivation = Date.now() + 500;

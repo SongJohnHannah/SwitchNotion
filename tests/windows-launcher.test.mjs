@@ -7,7 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { waitForRuntime } from '../scripts/runtime-health.mjs';
 
-test('launcher readiness waits for a visible app window rather than a hidden startup window', async t => {
+test('launcher readiness waits for the hidden workspace even if Quick Search is visible', async t => {
   const parent = path.resolve('.notion-switch'); fs.mkdirSync(parent, { recursive: true });
   const root = fs.mkdtempSync(path.join(parent, 'test-launcher-readiness-'));
   t.after(() => { assert.equal(path.dirname(root), parent); fs.rmSync(root, { recursive: true, force: true }); });
@@ -15,7 +15,7 @@ test('launcher readiness waits for a visible app window rather than a hidden sta
   let calls = 0;
   assert.equal(await waitForRuntime({ root, pid: 123, requireVisibleWindow: true, alive: () => true, delay: async () => {},
     fetchImpl: async (_url, options) => options?.method === 'POST' ? new Response('{"opened":true}') : new Response(JSON.stringify({ pid: 123, appReady: true,
-      windows: [{ visible: ++calls > 1, destroyed: false }] })) }), true);
+      windows: [{ visible: true, quickSearch: true }, { visible: ++calls > 1, destroyed: false }] })) }), true);
   assert.equal(calls, 2);
 });
 

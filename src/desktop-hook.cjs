@@ -49,6 +49,7 @@ const { pageId: notionPageId } = require('./notion-tools.cjs');
 const { createNotionMedia } = require('./notion-media-transfer.cjs');
 const { nativeModelCatalog } = require('./native-models.cjs');
 const { setupSettings, isSettings, createAuxiliaryWindow } = require('./settings-window.cjs');
+const { setupNotionWindows, isQuickSearch } = require('./notion-windows.cjs');
 const { registerSelectionChatMenu, setupSelectionChat } = require('./selection-chat.cjs');
 const { registerThinkingMenuPreload, setupThinkingMenu } = require('./compat/thinking-menu.cjs');
 const { createNativeImageAdapter, describeUploadResponse } = require('./native-images.cjs');
@@ -100,9 +101,10 @@ const provider = new ProviderRouter({ root });
 const webSources = new WebSources({ root, fetchJson: (url, options) => provider.fetchImpl(url, options),
   deepseekKey: () => { try { const config = provider.config(); return config.mode === 'deepseek' ? provider.key(config) : ''; } catch { return ''; } } });
 const memory = new WorkspaceMemory({ root });
+const { openNotion, findMain } = setupNotionWindows({ app, BrowserWindow, platform, isSettings });
 const approveAi = async ({ title, message, detail, signal }) => {
   signal?.throwIfAborted(); await app.whenReady();
-  const parent = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find(window => !window.isDestroyed() && !isSettings(window.webContents));
+  const parent = BrowserWindow.getFocusedWindow() || findMain();
   if (!parent || parent.isDestroyed()) return false;
   const result = await dialog.showMessageBox(parent, { type: 'question', title, message, detail, buttons: ['取消', '允许本次'], defaultId: 0, cancelId: 0, noLink: true, ...(signal ? { signal } : {}) });
   signal?.throwIfAborted(); return result.response === 1;
@@ -165,7 +167,7 @@ const localInlineDocuments = new LocalInlineDocuments({ root, store: localDocume
 } });
 let recordings;
 let activePageTranslations = 0;
-const settings = setupSettings({ root, platform, webSources, memory, extensions, backgroundAgents, transfer, mediaUpload: media.upload,
+const settings = setupSettings({ root, platform, openNotion, webSources, memory, extensions, backgroundAgents, transfer, mediaUpload: media.upload,
   mediaFallback: () => mediaFallbackAt > 0 && Date.now() - mediaFallbackAt < 2 * 60 * 1000,
   isBusy: () => selectionChat.active || activePageTranslations > 0 || nativeWriter.active > 0 || calendarWrites.active > 0 || databaseWizard.service.active > 0 || backgroundAgents.active > 0 || mock.status().activeTurns > 0 || databaseBuild.active > 0 || autofill.active > 0 || meetingSummaries.active > 0 || recordings?.active > 0, getCompatibility: () => compatibility });
 setupThinkingMenu({ ipcMain, isWorkspaceContents: contents => !isSettings(contents), request: settings.deepseekThinking });
@@ -498,12 +500,6 @@ app.on('web-contents-created', (_event, contents) => {
     if (macFileDownloads) try { const url = new URL(contents.getURL()); if (url.protocol === 'https:' && isNotion(url.hostname)) void contents.executeJavaScript(macFileDownloads.downloadScript).catch(() => {}); } catch {}
   });
 });
-app.on('browser-window-created', (_event, win) => {
-  if (isSettings(win.webContents)) return;
-  // The isolated test launcher runs hidden; show the app's own workspace when ready.
-  win.once('ready-to-show', () => win.show());
-  win.webContents.on('page-title-updated', (event, title) => { event.preventDefault(); win.setTitle(`NotionSwitch Prototype — ${title}`); });
-});
 
 const token = crypto.randomBytes(32).toString('hex');
 const server = http.createServer(async (req, res) => {
@@ -511,7 +507,10 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store');
   if (req.url === '/status' && req.method === 'GET') {
     const state = mock.status(), speechBusy = settings.speech.provider.leases > 0 || settings.speech.provider.status().busy || nativeSpeech.connections.size > 0;
-    res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), windows: BrowserWindow.getAllWindows().map(win => ({ visible: win.isVisible(), minimized: win.isMinimized(), destroyed: win.isDestroyed() })), ...state,
+    const windows = BrowserWindow.getAllWindows().map(win => ({
+      visible: win.isVisible(), minimized: win.isMinimized(), destroyed: win.isDestroyed(), quickSearch: isQuickSearch(win)
+    }));
+    res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), windows, ...state,
       activeTurns: state.activeTurns + activePageTranslations + (selectionChat.active ? 1 : 0) + nativeWriter.active + databaseBuild.active + databaseWizard.service.active + calendarWrites.active + autofill.active + (speechBusy ? 1 : 0) + meetingSummaries.active + recordings.active + backgroundAgents.active + (settings.mediaTranscripts?.pending || 0) + (settings.mediaTranscripts?.ocr?.pending || 0) + (settings.mediaTranscripts?.ocr?.preparing ? 1 : 0) + (settings.collection?.service.active || 0), nativeWriter: { active: nativeWriter.active }, databaseWizard: { active: databaseWizard.service.active, available: databaseWizard.service.available }, calendarWrites: { active: calendarWrites.active, available: calendarWrites.available }, databaseBuild: { active: databaseBuild.active, available: databaseBuild.available }, autofill: { active: autofill.active, available: autofill.available }, collection: settings.collection?.status(), meetingSummaries: meetingSummaries.status(), meetingContexts: meetingBridge.contexts.length,
       compatibility, notion: workspace.status(), settings: settings.status(), speech: { ...settings.speech.status(), native: nativeSpeech.status() } }));
   }
@@ -553,7 +552,7 @@ const server = http.createServer(async (req, res) => {
     catch { res.writeHead(500).end(JSON.stringify({ error: '无法打开配置窗口，请重新启动 NotionSwitch。' })); }
   }
   else if (req.url === '/notion/open' && req.method === 'POST') {
-    try { const opened = await settings.openNotion(); res.writeHead(opened ? 200 : 503).end(JSON.stringify({ opened })); }
+    try { const opened = await openNotion(); res.writeHead(opened ? 200 : 503).end(JSON.stringify({ opened })); }
     catch { res.writeHead(500).end(JSON.stringify({ error: '无法打开 Notion，请稍后重试。' })); }
   }
   else if (req.url === '/quit' && req.method === 'POST') { res.end(JSON.stringify({ quitting: true })); setTimeout(() => app.quit(), 50); }
