@@ -131,35 +131,54 @@ function compact(messages, checkpoint, { force = false, aggressive = false, tool
 }
 // Older releases did not persist checkpoints. Recover only journal records
 // whose operation hash proves they belong to this exact thread/turn/workspace.
-function recoverCheckpoint(root, operationScope, task) {
-  const checkpoint = { version: 1, operationScope, task, receipts: [], pending: [], compactions: 0 };
+function emptyCheckpoint(operationScope, task) {
+  return { version: 1, operationScope, task, receipts: [], pending: [], compactions: 0 };
+}
+function journalReceipts(root, scopes) {
+  const receipts = new Map(scopes.map(scope => [scope, []]));
   const directory = path.join(root, 'write-journal');
-  if (!fs.existsSync(directory)) return checkpoint;
+  if (!receipts.size || !fs.existsSync(directory)) return receipts;
   for (const file of fs.readdirSync(directory).filter(f => f.endsWith('.json'))) {
     try {
       const record = JSON.parse(fs.readFileSync(path.join(directory, file), 'utf8'));
       if (!writeTools.has(record.name) || !record.workspace_id) continue;
-      const scope = operationScope + ':' + record.workspace_id;
-      const expected = record.request ? digest({ workspaceId: record.workspace_id, operationScope: scope, name: record.name, target: record.target, args: record.intended, ...record.request }) : createHash('sha256').update(scope + '\n' + JSON.stringify({ name: record.name, id: record.page_id, args: record.intended })).digest('hex');
-      if (file !== (record.request ? 'content-' : '') + expected + '.json') continue;
-      checkpoint.receipts.push(receipt(record.name, record.intended, { ...record.response, ...record.result, operation_id: record.operation_id || expected, workspace_id: record.workspace_id, verified: record.status === 'verified', ...(record.status !== 'verified' ? { error: '此前写入结果未确定，请先读取检查。' } : {}) }));
+      for (const [operationScope, matches] of receipts) {
+        const scope = operationScope + ':' + record.workspace_id;
+        // Older page writes have no scope field. Always verify the filename against the scoped request.
+        if (record.operation_scope && record.operation_scope !== scope) continue;
+        const expected = record.request ? digest({ workspaceId: record.workspace_id, operationScope: scope, name: record.name, target: record.target, args: record.intended, ...record.request }) : createHash('sha256').update(scope + '\n' + JSON.stringify({ name: record.name, id: record.page_id, args: record.intended })).digest('hex');
+        if (file !== (record.request ? 'content-' : '') + expected + '.json') continue;
+        matches.push(receipt(record.name, record.intended, { ...record.response, ...record.result, operation_id: record.operation_id || expected, workspace_id: record.workspace_id, verified: record.status === 'verified', ...(record.status !== 'verified' ? { error: '此前写入结果未确定，请先读取检查。' } : {}) }));
+        break;
+      }
     } catch {}
   }
+  return receipts;
+}
+function recoverCheckpoint(root, operationScope, task) {
+  const checkpoint = emptyCheckpoint(operationScope, task);
+  checkpoint.receipts = journalReceipts(root, [operationScope]).get(operationScope);
   return checkpoint;
 }
-function reconcileCheckpoint(root, checkpoint) {
-  const recovered = recoverCheckpoint(root, checkpoint.operationScope, checkpoint.task);
+function mergeReceipts(checkpoint, recovered) {
   const key = value => value.result?.operation_id || value.name + ':' + value.arguments_hash;
-  checkpoint.receipts = [...new Map([...checkpoint.receipts, ...recovered.receipts].map(value => [key(value), value])).values()];
+  checkpoint.receipts = [...new Map([...checkpoint.receipts, ...recovered].map(value => [key(value), value])).values()];
   const normalized = args => {
     const value = { ...args }; delete value.workspace_id;
     for (const key of ['page_id', 'parent_page_id', 'block_id']) if (value[key] === 'current' && checkpoint.originContext?.page_id) value[key] = checkpoint.originContext.page_id;
     return digest(value);
   };
-  if (checkpoint.pendingWrite && recovered.receipts.some(r => r.name === checkpoint.pendingWrite.name && r.verified && (r.arguments_hash === checkpoint.pendingWrite.arguments_hash || checkpoint.pendingWrite.arguments && normalized(r.arguments) === normalized(checkpoint.pendingWrite.arguments)))) {
+  if (checkpoint.pendingWrite && recovered.some(r => r.name === checkpoint.pendingWrite.name && r.verified && (r.arguments_hash === checkpoint.pendingWrite.arguments_hash || checkpoint.pendingWrite.arguments && normalized(r.arguments) === normalized(checkpoint.pendingWrite.arguments)))) {
     checkpoint.uncertainWrite = false; delete checkpoint.pendingWrite;
   }
   if (checkpoint.receipts.some(r => r.uncertain)) checkpoint.uncertainWrite = true;
+}
+function reconcileCheckpoints(root, checkpoints) {
+  const receipts = journalReceipts(root, checkpoints.map(checkpoint => checkpoint.operationScope));
+  for (const checkpoint of checkpoints) mergeReceipts(checkpoint, receipts.get(checkpoint.operationScope));
+}
+function reconcileCheckpoint(root, checkpoint) {
+  reconcileCheckpoints(root, [checkpoint]);
   return checkpoint;
 }
-module.exports = { compact, receipt, checkpointData, recoverCheckpoint, reconcileCheckpoint, dataMessage, contextMemory, reference, textContent, digest, publicReceipt, estimateTokens, contextTokens };
+module.exports = { compact, receipt, checkpointData, emptyCheckpoint, recoverCheckpoint, reconcileCheckpoint, reconcileCheckpoints, dataMessage, contextMemory, reference, textContent, digest, publicReceipt, estimateTokens, contextTokens };

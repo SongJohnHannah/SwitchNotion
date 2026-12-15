@@ -7,10 +7,11 @@ function readJson(file) {
 }
 
 function assetCacheRevision(root) {
-  const prepared = readJson(path.join(root, 'prepared.json'));
-  if (typeof prepared?.version !== 'string' || !prepared.version ||
-      ![prepared.sourceHash, prepared.adapterHash].every(hash => typeof hash === 'string' && /^[a-f\d]{64}$/.test(hash))) return null;
-  return [prepared.version, prepared.sourceHash, prepared.adapterHash].join(':');
+  // Older runtimes recorded only the full adapter hash, including on rollback.
+  const { version, sourceHash, adapterHash, assetHash = adapterHash } = readJson(path.join(root, 'prepared.json')) || {};
+  if (typeof version !== 'string' || !version ||
+      ![sourceHash, adapterHash, assetHash].every(hash => typeof hash === 'string' && /^[a-f\d]{64}$/.test(hash))) return null;
+  return [version, sourceHash, assetHash].join(':');
 }
 
 async function prepareAssetCache({ session, profile, revision, log }) {
