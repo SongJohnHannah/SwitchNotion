@@ -67,6 +67,7 @@ if (anotherInstance) throw Error('另一个实例已经启动，请退出后重�
 // module is imported by a launcher, its arguments belong to that launcher.
 const directStart = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 launchStatus('正在准备运行文件；首次启动或同步更新可能需要几分钟…');
+const prepareStarted = performance.now();
 let prepared;
 try {
   prepared = prepare(directStart ? process.argv[2] : undefined, {
@@ -79,7 +80,8 @@ try {
   console.error(error.message);
   process.exit(20);
 }
-console.log(JSON.stringify(prepared));
+const prepareEnded = performance.now();
+console.log(JSON.stringify({ ...prepared, prepareMs: Math.round(prepareEnded - prepareStarted) }));
 if (process.env.NOTION_SWITCH_CLIENT_UPDATE === '1' && prepared.adapterHash !== adapterHash(project)) throw Error('最新代码尚未接入，已保留此前运行版本。');
 const accelerator = createRequire(import.meta.url)('../src/notion-accelerator.cjs');
 const smartLaunch = createRequire(import.meta.url)('../src/notion-smart-launch.cjs');
@@ -129,12 +131,18 @@ if (!network.smartDirect && network.autoIp) {
   try { await createRequire(import.meta.url)('../src/notion-ip-probe.cjs').refresh(stateRoot); } catch {}
 }
 let child = launch(), runtimeRestored = false;
+const spawned = performance.now();
 const launcherUi = process.env.NOTION_SWITCH_LAUNCHER_UI === '1';
 const validationTimeout = platform.id === 'darwin' || launcherUi ? 45000 : undefined;
 let lastStartupObservation;
 const checkStartup = pid => waitForRuntime({ root: stateRoot, pid, timeoutMs: validationTimeout,
   requireVisibleWindow: launcherUi,
-  onObservation: observation => { const value = JSON.stringify(observation); if (value !== lastStartupObservation) { lastStartupObservation = value; console.log(JSON.stringify({ startupCheck: observation })); } },
+  onObservation: observation => {
+    const value = JSON.stringify(observation);
+    if (value === lastStartupObservation) return;
+    lastStartupObservation = value;
+    console.log(JSON.stringify({ startupCheck: observation, sinceSpawnMs: Math.round(performance.now() - spawned) }));
+  },
   ...(macRuntimeHealthFetch ? { fetchImpl: macRuntimeHealthFetch({ pid }) } : {}) });
 if (prepared.pendingValidation) {
   // macOS can take longer to restore tabs after a freshly signed bundle swap.
@@ -158,7 +166,10 @@ if (prepared.pendingValidation) {
   }
 }
 else if ((process.env.NOTION_SWITCH_CLIENT_UPDATE === '1' || launcherUi) && !await checkStartup(child.pid)) throw Error('应用尚未显示可用窗口，请查看启动日志后重试。');
+const startupCheckMs = Math.round(performance.now() - spawned);
 const { ProviderRouter } = createRequire(import.meta.url)('../src/provider.cjs');
-console.log(JSON.stringify({ launched: true, pid: child.pid, mode: new ProviderRouter({ root: stateRoot }).status().mode, runtimeRestored, originalInstallationModified: false }));
+console.log(JSON.stringify({ launched: true, pid: child.pid, mode: new ProviderRouter({ root: stateRoot }).status().mode,
+  spawnMs: Math.round(spawned - prepareEnded), startupCheckMs,
+  runtimeRestored, originalInstallationModified: false }));
 if (runtimeRestored && process.env.NOTION_SWITCH_CLIENT_UPDATE === '1') process.exitCode = 1;
 releaseLaunch();

@@ -132,6 +132,129 @@ test('Windows adapter-only updates reuse the validated executable and keep rollb
   assert.equal(fs.readFileSync(executable, 'utf8'), 'changed executable branded 4');
 });
 
+function windowsPair(t) {
+  const f = fixture(t), src = path.join(f.sourceProject, 'src');
+  fs.mkdirSync(path.join(src, 'platform'));
+  for (const name of ['app-icon.ico', 'platform/windows.cjs', 'platform/windows-icon.ps1', 'obsolete.cjs']) {
+    fs.writeFileSync(path.join(src, name), name);
+  }
+  f.platform = { ...f.platform, finalizeRuntime() {} };
+  build(f.source, '7.46.1');
+  prepareRuntime(f); acceptRuntime(f);
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// second');
+  const second = prepareRuntime(f); acceptRuntime(f);
+  const active = path.join(f.root, 'runtime'), backup = path.join(f.root, 'runtime-previous');
+  const adapter = path.join('resources', 'notion-switch');
+  // Windows CopyFile preserves mtime. Reproduce that on other test hosts.
+  if (process.platform !== 'win32') {
+    for (const name of ['runtime', 'runtime-previous']) {
+      const exe = path.join(f.root, name, 'Notion.exe'), stamp = new Date('2026-01-01T00:00:00Z');
+      fs.utimesSync(exe, stamp, stamp);
+      const marker = path.join(f.root, name === 'runtime' ? 'prepared.json' : 'runtime-previous.json');
+      fs.writeFileSync(marker, JSON.stringify({ ...JSON.parse(fs.readFileSync(marker)), runtimeExecutableFingerprint: fs.statSync(exe).size + ':' + stamp.getTime() }));
+    }
+  }
+  return { f, src, active, backup, adapter, second };
+}
+
+test('Windows edits reuse two validated desktops and update only changed adapter files, including deletions', t => {
+  const { f, src, active, backup, adapter, second } = windowsPair(t);
+  const id = file => fs.statSync(file, { bigint: true }).ino;
+  const unchanged = id(path.join(backup, adapter, 'app-icon.ico'));
+  const desktop = () => ['Notion.exe', 'resources/app.asar'].map(file => id(path.join(active, file)));
+  const before = desktop();
+  fs.unlinkSync(path.join(src, 'obsolete.cjs'));
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// third');
+  fs.mkdirSync(path.join(src, 'new'));
+  fs.writeFileSync(path.join(src, 'new/module.cjs'), 'added');
+  const options = { ...f, platform: { ...f.platform, stageInstallation() { throw Error('desktop restaged'); } } };
+  const third = prepareRuntime(options);
+  assert.equal(third.updateStatus, 'prepared', third.message);
+  assert.equal(third.pendingValidation, true);
+  assert.deepEqual(desktop(), before);
+  assert.equal(id(path.join(active, adapter, 'app-icon.ico')), unchanged);
+  assert.equal(fs.existsSync(path.join(active, adapter, 'obsolete.cjs')), false);
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'new/module.cjs'), 'utf8'), 'added');
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'desktop-hook.cjs'), 'utf8'), '// third');
+  assert.equal(fs.readFileSync(path.join(backup, adapter, 'desktop-hook.cjs'), 'utf8'), '// second');
+  acceptRuntime(f);
+  assert.equal(prepareRuntime(options).updateStatus, 'current');
+  rollbackRuntime(f);
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'desktop-hook.cjs'), 'utf8'), '// second');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.root, 'prepared.json'))).adapterHash, second.adapterHash);
+  assert.equal(fs.existsSync(path.join(active, adapter, 'obsolete.cjs')), true);
+  assert.equal(prepareRuntime(f).updateStatus, 'held');
+  assert.equal(prepareRuntime({ ...f, syncOriginal: true }).updateStatus, 'prepared');
+});
+
+test('an interrupted Windows adapter update rolls back once and accepts a corrected edit', t => {
+  const { f, src, second } = windowsPair(t);
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// rejected');
+  assert.equal(prepareRuntime(f).adapterOnly, true);
+  const resumed = prepareRuntime(f);
+  assert.equal(resumed.updateStatus, 'held');
+  assert.equal(resumed.adapterHash, second.adapterHash);
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// fixed');
+  assert.equal(prepareRuntime(f).updateStatus, 'prepared');
+});
+
+test('a failed Windows adapter swap preserves both the running files and the rollback point', t => {
+  const { f, src, active, backup, adapter } = windowsPair(t);
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// never installed');
+  const rename = fs.renameSync;
+  let failed = false, result;
+  try {
+    fs.renameSync = (from, to) => {
+      if (!failed && to === path.join(backup, adapter)) {
+        failed = true;
+        throw Error('simulated exchange failure');
+      }
+      return rename(from, to);
+    };
+    result = prepareRuntime(f);
+  } finally { fs.renameSync = rename; }
+  assert.equal(failed, true);
+  assert.equal(result.updateStatus, 'blocked');
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'desktop-hook.cjs'), 'utf8'), '// second');
+  assert.equal(fs.readFileSync(path.join(backup, adapter, 'desktop-hook.cjs'), 'utf8'), '// fixture hook');
+  rollbackRuntime(f);
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'desktop-hook.cjs'), 'utf8'), '// fixture hook');
+});
+
+test('a changed Windows backup executable forces an independent full stage', t => {
+  const { f, src, backup } = windowsPair(t);
+  fs.appendFileSync(path.join(backup, 'Notion.exe'), ' changed');
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// new');
+  const result = prepareRuntime(f);
+  assert.equal(result.updateStatus, 'prepared');
+  assert.equal(result.adapterOnly, undefined);
+  assert.equal(fs.readFileSync(path.join(backup, 'Notion.exe'), 'utf8'), 'synthetic executable');
+});
+
+test('the Windows adapter snapshot rejects a linked src root before reading or staging it', t => {
+  const f = fixture(t), src = path.join(f.sourceProject, 'src'), linked = path.join(f.sourceProject, 'linked');
+  build(f.source, '7.46.1');
+  fs.renameSync(src, linked);
+  fs.symlinkSync(linked, src, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => prepareRuntime(f), /链接/);
+  assert.equal(fs.existsSync(path.join(f.root, 'runtime')), false);
+});
+
+test('local collection edits update the adapter without invalidating upstream web assets', t => {
+  const f = fixture(t), src = path.join(f.sourceProject, 'src');
+  build(f.source, '7.46.1');
+  const first = prepareRuntime(f); acceptRuntime(f);
+  assert.match(first.assetHash, /^[a-f0-9]{64}$/);
+  fs.mkdirSync(path.join(src, 'collection'));
+  fs.writeFileSync(path.join(src, 'collection/video.cjs'), '// local collection');
+  const local = prepareRuntime(f); acceptRuntime(f);
+  assert.notEqual(local.adapterHash, first.adapterHash);
+  assert.equal(local.assetHash, first.assetHash);
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// changed web response');
+  const changed = prepareRuntime(f);
+  assert.notEqual(changed.assetHash, first.assetHash);
+});
+
 test('Windows manual sync skips unchanged builds and reuses the executable for adapter changes', t => {
   const f = fixture(t), src = path.join(f.sourceProject, 'src');
   fs.mkdirSync(path.join(src, 'platform'));

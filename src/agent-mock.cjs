@@ -5,7 +5,7 @@ const { selectionFrom, models } = require('./native-models.cjs');
 const { nativeContext, uuid } = require('./native-context.cjs');
 const { writeTools } = require('./notion-capabilities.cjs');
 const path = require('node:path');
-const { recoverCheckpoint, reconcileCheckpoint, dataMessage } = require('./agent-context.cjs');
+const { emptyCheckpoint, reconcileCheckpoints, reconcileCheckpoint, dataMessage } = require('./agent-context.cjs');
 const { threadContext, selectionMessage, selectionDisplay } = require('./native-selection.cjs');
 const { mayUseRecord, requestScope } = require('./local-ai-scope.cjs');
 const clone = value => structuredClone(value);
@@ -35,6 +35,7 @@ class AgentMock {
     this.memory = memory; this.extensions = extensions;
     if (stateFile && fs.existsSync(stateFile)) {
       if (fs.statSync(stateFile).size > 10 * 1024 * 1024) throw Error('Local conversation store exceeds prototype limit');
+      const unfinished = [], recovered = [];
       for (const saved of JSON.parse(fs.readFileSync(stateFile, 'utf8')).threads) {
         const t = { ...saved, entities: new Map(saved.entities.map(e => [e.id, e])), frames: [], stop: null, eventIds: new Set(saved.eventIds || []) };
         // Older versions saved model attachments but emitted an empty files
@@ -64,13 +65,15 @@ class AgentMock {
         if (!t.agentCheckpoint && last && ['error', 'stopped'].includes(last.status)) {
           const users = [...t.entities.values()].filter(e => e.kind === 'user_message');
           const user = users.findLast(e => !/^(?:请)?\s*(?:继续|接着|continue\b|resume\b)/i.test(userText(e))) || users.at(-1);
-          t.agentCheckpoint = recoverCheckpoint(path.dirname(stateFile), t.thread.id + ':' + last.turnId, user ? userText(user) : '继续此前尚未完成的用户任务');
+          t.agentCheckpoint = emptyCheckpoint(t.thread.id + ':' + last.turnId, user ? userText(user) : '继续此前尚未完成的用户任务');
           t.agentCheckpoint.originContext = last.nativeContext;
-          this.log({ type: 'agent-checkpoint-recovered', verifiedWrites: t.agentCheckpoint.receipts.filter(r => r.verified).length });
+          recovered.push(t.agentCheckpoint);
         }
-        if (t.agentCheckpoint && !t.agentCheckpoint.completed) reconcileCheckpoint(path.dirname(stateFile), t.agentCheckpoint);
+        if (t.agentCheckpoint && !t.agentCheckpoint.completed) unfinished.push(t.agentCheckpoint);
         this.threads.set(t.thread.id, t);
       }
+      reconcileCheckpoints(path.dirname(stateFile), unfinished);
+      for (const checkpoint of recovered) this.log({ type: 'agent-checkpoint-recovered', verifiedWrites: checkpoint.receipts.filter(r => r.verified).length });
       this.log({ type: 'local-conversations-restored', count: this.threads.size });
     }
   }

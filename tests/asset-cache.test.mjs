@@ -30,8 +30,9 @@ function fixture(t) {
   return { root, profile, calls, events, session, run, writePrepared };
 }
 
-test('a persistent session retains its cache until the runtime or adapter changes', async t => {
+test('legacy preparations retain the original cache key until the runtime or adapter changes', async t => {
   const f = fixture(t);
+  assert.equal(assetCacheRevision(f.root), [metadata.version, metadata.sourceHash, metadata.adapterHash].join(':'));
   await f.run(f.session());
   await f.run(f.session());
   assert.deepEqual(f.calls, ['storage', 'http']);
@@ -48,6 +49,30 @@ test('a persistent session retains its cache until the runtime or adapter change
     await f.run(f.session());
     await f.run(f.session());
     assert.equal(f.calls.length, (index + 2) * 2);
+  }
+});
+
+test('an adapter-only update retains the cache when the web assets are unchanged', async t => {
+  const f = fixture(t), prepared = { ...metadata, assetHash: 'c'.repeat(64) };
+  f.writePrepared(prepared);
+  await f.run(f.session());
+  f.writePrepared({ ...prepared, adapterHash: 'd'.repeat(64) });
+  await f.run(f.session());
+  assert.deepEqual(f.calls, ['storage', 'http']);
+  assert.equal(f.events.at(-1).type, 'prototype-asset-cache-retained');
+
+  f.writePrepared({ ...prepared, adapterHash: 'd'.repeat(64), assetHash: 'e'.repeat(64) });
+  await f.run(f.session());
+  assert.deepEqual(f.calls, ['storage', 'http', 'storage', 'http']);
+});
+
+test('invalid web asset or adapter hashes prevent cache reuse', t => {
+  const f = fixture(t);
+  for (const invalid of [null, '', 'c'.repeat(63), 'z'.repeat(64)]) {
+    f.writePrepared({ ...metadata, assetHash: invalid });
+    assert.equal(assetCacheRevision(f.root), null);
+    f.writePrepared({ ...metadata, assetHash: 'c'.repeat(64), adapterHash: invalid });
+    assert.equal(assetCacheRevision(f.root), null);
   }
 });
 

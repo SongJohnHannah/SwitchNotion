@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { compact, recoverCheckpoint, reconcileCheckpoint, receipt } = require('../src/agent-context.cjs');
+const { compact, recoverCheckpoint, reconcileCheckpoint, reconcileCheckpoints, receipt } = require('../src/agent-context.cjs');
 const { canonical } = require('../src/notion-mutations.cjs');
 const { AgentMock } = require('../src/agent-mock.cjs');
 const { runAgent } = require('../src/agent-runtime.cjs');
@@ -109,6 +109,40 @@ test('restoring an existing checkpoint reconciles a verified journal write compl
   assert.equal(restored.receipts.filter(r => r.verified).length, 1);
 });
 
+test('startup reads each journal file once across interrupted turns and later reconciliation sees new writes', t => {
+  const root = fixture(t), directory = path.join(root, 'write-journal'), stateFile = path.join(root, 'conversations.json');
+  const first = checkpoint('first'), secondScope = 'other-thread:other-turn';
+  const { id } = writeJournal(root, first.operationScope, 0);
+  writeJournal(root, secondScope, 1, { status: 'submitted', noResult: true });
+  writeJournal(root, 'unrelated:turn', 2);
+  fs.writeFileSync(path.join(directory, 'partial.json'), '{');
+  fs.writeFileSync(stateFile, JSON.stringify({ threads: [
+    { thread: { id: 'fixture-thread', data: { agent_provider: {} } }, session: { status: 'idle' }, turns: [], entities: [], agentCheckpoint: first },
+    { thread: { id: 'other-thread', data: { agent_provider: {} } }, session: { status: 'idle' }, turns: [{ turnId: 'other-turn', status: 'stopped' }], entities: [] }
+  ] }));
+  const read = fs.readFileSync, list = fs.readdirSync;
+  let reads = 0, scans = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (path.dirname(file) === directory) reads++;
+    return read(file, ...args);
+  });
+  t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+    if (dir === directory) scans++;
+    return list(dir, ...args);
+  });
+  const agent = new AgentMock({ stateFile });
+  const restored = agent.threads.get('fixture-thread').agentCheckpoint;
+  const other = agent.threads.get('other-thread').agentCheckpoint;
+  assert.deepEqual(restored.receipts.map(r => r.result.page_id), [id]);
+  assert.equal(other.receipts.length, 1);
+  assert.equal(other.uncertainWrite, true);
+  assert.deepEqual({ scans, reads }, { scans: 1, reads: 4 });
+  writeJournal(root, first.operationScope, 3);
+  reconcileCheckpoint(root, restored);
+  assert.equal(restored.receipts.length, 2);
+  assert.equal(new AgentMock({ stateFile }).threads.get('fixture-thread').agentCheckpoint.receipts.length, 2);
+});
+
 test('journal reconciliation counts one operation once when routing stripped the workspace argument', t => {
   const root = fixture(t), scope = 'fixture-thread:fixture-turn';
   const { record } = writeJournal(root, scope, 0);
@@ -116,6 +150,21 @@ test('journal reconciliation counts one operation once when routing stripped the
   state.receipts.push(receipt(record.name, { ...record.intended, workspace_id: WORKSPACE }, { ...record.result, workspace_id: WORKSPACE }));
   reconcileCheckpoint(root, state);
   assert.equal(state.receipts.filter(r => r.verified).length, 1);
+});
+
+test('a batch validates legacy page writes by scoped filename and rejects a mismatched content filename', t => {
+  const root = fixture(t), directory = path.join(root, 'write-journal');
+  const first = checkpoint('first'), second = { ...checkpoint('second'), operationScope: 'other-thread:other-turn' };
+  const name = 'append_page', args = { page_id: PAGE, text: 'synthetic' };
+  const operation = createHash('sha256').update(second.operationScope + ':' + WORKSPACE + '\n' + JSON.stringify({ name, id: PAGE, args })).digest('hex');
+  fs.writeFileSync(path.join(directory, operation + '.json'), JSON.stringify({
+    status: 'verified', name, workspace_id: WORKSPACE, page_id: PAGE, intended: args
+  }));
+  const { record } = writeJournal(root, first.operationScope, 1);
+  fs.renameSync(path.join(directory, 'content-' + record.operation_id + '.json'), path.join(directory, 'content-invalid.json'));
+  reconcileCheckpoints(root, [first, second]);
+  assert.deepEqual(first.receipts, []);
+  assert.deepEqual(second.receipts.map(r => r.result.operation_id), [operation]);
 });
 
 test('resuming after a native page change stops before opening a workspace or calling the model', async () => {
