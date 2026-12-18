@@ -7,8 +7,10 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from gpu_operator import OperatorCancelled, OperatorError
 
+from werkzeug.test import Client
+
+from gpu_operator import OperatorCancelled, OperatorError
 import core
 import app as web
 import transcribe_file as harness
@@ -16,6 +18,7 @@ import transcribe_file as harness
 
 class OperatorIntegrationTests(unittest.TestCase):
     def setUp(self):
+        self.client = Client(web.app, web.app.response_class)
         self.saved = copy.deepcopy(core.state)
         self.temp = tempfile.TemporaryDirectory(prefix='.integration-test-', dir=Path(__file__).parent)
         self.addCleanup(self.temp.cleanup)
@@ -59,9 +62,8 @@ class OperatorIntegrationTests(unittest.TestCase):
         core.state['operator_ready'] = True
         core.state['last_operator_result'] = None
         with patch.dict(sys.modules, {'torch': None, 'faster_whisper': None, 'ctranslate2': None}):
-            with web.app.test_client() as client:
-                response = client.get('/api/system')
-                model_response = client.get('/api/model_status')
+            response = self.client.get('/api/system')
+            model_response = self.client.get('/api/model_status')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json['resources_ready'])
         self.assertFalse(response.json['gpu_verified'])
@@ -100,16 +102,15 @@ class OperatorIntegrationTests(unittest.TestCase):
         self.assertFalse(self.source.with_suffix('.srt').exists())
 
     def test_ui_and_task_settings_use_turbo_stable_instead_of_old_beam_choices(self):
-        with web.app.test_client() as client:
-            html = client.get('/').get_data(as_text=True)
-            self.assertIn('统一 Turbo 稳定 GPU 算子', html)
-            self.assertNotIn('<option value="accurate">', html)
-            self.assertNotIn('CPU 模式', html)
-            with patch.object(web.threading, 'Thread'):
-                response = client.post('/api/transcribe', json={
-                    'videos': [{'path': str(self.source), 'name': self.source.stem}],
-                    'video_dir': str(self.root), 'output_dir': str(self.root),
-                    'transcribe_mode': 'accurate', 'chunk_mode': 'manual', 'language': 'en'})
+        html = self.client.get('/').get_data(as_text=True)
+        self.assertIn('统一 Turbo 稳定 GPU 算子', html)
+        self.assertNotIn('<option value="accurate">', html)
+        self.assertNotIn('CPU 模式', html)
+        with patch.object(web.threading, 'Thread'):
+            response = self.client.post('/api/transcribe', json={
+                'videos': [{'path': str(self.source), 'name': self.source.stem}],
+                'video_dir': str(self.root), 'output_dir': str(self.root),
+                'transcribe_mode': 'accurate', 'chunk_mode': 'manual', 'language': 'en'})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(core.state['transcribe_mode'], 'stable')
         self.assertEqual(core.state['chunk_mode'], 'operator')

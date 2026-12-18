@@ -6,12 +6,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from werkzeug.test import Client
+
 import app as web
 import core
 
 
 class TaskLifecycleTests(unittest.TestCase):
     def setUp(self):
+        self.client = Client(web.app, web.app.response_class)
         self.original_state = copy.deepcopy(core.state)
         self.temp = tempfile.TemporaryDirectory(prefix='.task-test-', dir=Path(__file__).parent)
         self.addCleanup(self.temp.cleanup)
@@ -59,8 +62,7 @@ class TaskLifecycleTests(unittest.TestCase):
             thread.start()
             try:
                 self.assertTrue(entered.wait(2))
-                with web.app.test_client() as client:
-                    response = client.post('/api/cancel')
+                response = self.client.post('/api/cancel')
                 self.assertEqual(response.status_code, 200)
             finally:
                 release.set()
@@ -110,11 +112,10 @@ class TaskLifecycleTests(unittest.TestCase):
               patch.object(core, 'OperatorBridge') as bridge):
             bridge.return_value.transcribe.side_effect = chunk
             try:
-                with web.app.test_client() as client:
-                    self.assertEqual(client.post('/api/resume').status_code, 200)
-                    self.assertTrue(entered[0].wait(2))
-                    # A refreshed or second browser tab posts resume while the first is busy.
-                    client.post('/api/resume')
+                self.assertEqual(self.client.post('/api/resume').status_code, 200)
+                self.assertTrue(entered[0].wait(2))
+                # A refreshed or second browser tab posts resume while the first is busy.
+                self.client.post('/api/resume')
                 entered[1].wait(0.2)
                 release[0].set()
                 self.assertTrue(finished[0].wait(2))
@@ -146,8 +147,7 @@ class TaskLifecycleTests(unittest.TestCase):
     def test_running_task_is_reported_instead_of_offering_resume(self):
         core.state.update(transcribing=True, queue=[self.item], total=1)
         core.save_state()
-        with web.app.test_client() as client:
-            response = client.get('/api/resume_check')
+        response = self.client.get('/api/resume_check')
         self.assertTrue(response.json.get('running'))
         self.assertEqual(response.json['remaining'], 0)
         self.assertEqual(response.json['video_dir'], str(self.root))
@@ -156,21 +156,19 @@ class TaskLifecycleTests(unittest.TestCase):
     def test_cancel_keeps_task_busy_until_worker_exits(self):
         core.state.update(transcribing=True, queue=[self.item], total=1)
         core.save_state()
-        with (patch.object(web, 'worker') as worker,
-              web.app.test_client() as client):
-            client.post('/api/cancel')
+        with patch.object(web, 'worker') as worker:
+            self.client.post('/api/cancel')
             self.assertTrue(core.state['transcribing'])
-            self.assertEqual(client.post('/api/transcribe', json={'videos': [self.item]}).status_code, 409)
-            self.assertEqual(client.post('/api/resume').json['status'], 'running')
-            self.assertEqual(client.post('/api/resume_discard').status_code, 409)
+            self.assertEqual(self.client.post('/api/transcribe', json={'videos': [self.item]}).status_code, 409)
+            self.assertEqual(self.client.post('/api/resume').json['status'], 'running')
+            self.assertEqual(self.client.post('/api/resume_discard').status_code, 409)
             worker.assert_not_called()
         self.assertTrue(self.state_file.exists())
 
     def test_scan_does_not_change_running_task_source(self):
         core.state['transcribing'] = True
-        with (patch.object(web, 'scan_media', return_value=[]),
-              web.app.test_client() as client):
-            client.post('/api/scan', json={'video_dir': str(self.root / 'other')})
+        with patch.object(web, 'scan_media', return_value=[]):
+            self.client.post('/api/scan', json={'video_dir': str(self.root / 'other')})
         self.assertEqual(core.state['video_dir'], str(self.root))
 
     def test_scan_classifies_video_and_audio_extensions(self):

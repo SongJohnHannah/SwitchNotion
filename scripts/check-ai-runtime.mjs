@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import platformModule from '../src/platform/index.cjs';
+import macAdapter from '../src/macos-adapter-loader.cjs';
 
 const manifests = ['vendor/document-parser.manifest.json', 'vendor/web-parser.manifest.json'];
 const project = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -15,7 +16,9 @@ export async function checkAiRuntime({ projectDirectory = project, root, platfor
   fsImpl = fs, fetchImpl = fetch, env = process.env } = {}) {
   root ||= env.NOTION_SWITCH_ROOT || path.join(projectDirectory, '.notion-switch', ...(platform.id === 'darwin' ? ['mac-arm64'] : []));
   if (!path.isAbsolute(projectDirectory) || !path.isAbsolute(root)) throw Error('项目和资料目录必须为绝对路径。');
-  const source = path.join(projectDirectory, 'src'), target = path.join(platform.runtimeLayout(path.join(root, 'runtime')).resources, 'notion-switch');
+  const source = path.join(projectDirectory, 'src'), resourcesPath = platform.runtimeLayout(path.join(root, 'runtime')).resources;
+  const bundled = path.join(resourcesPath, 'notion-switch');
+  let target = bundled;
   const report = { platform: platform.id, scope: 'src-tree-and-bundled-resources', filesCompared: 0, identical: 0, changed: [], missing: [], invalidSource: [],
     runtimeRecordValid: false, runtimePlatformMatches: false, sourceAndDiskRuntimeMatch: false, control: { reachable: false },
     note: '只读磁盘对比不能证明当前进程已经加载这些文件，也不能替代原生 AI 控件验收。' };
@@ -28,6 +31,17 @@ export async function checkAiRuntime({ projectDirectory = project, root, platfor
   try { prepared = readJson(path.join(root, 'prepared.json'), 65536); } catch {}
   report.runtimeRecordValid = !!prepared && typeof prepared === 'object' && !Array.isArray(prepared);
   report.runtimePlatformMatches = report.runtimeRecordValid && (prepared.platform === platform.id || prepared.platform === undefined && platform.id === 'win32');
+  // Modern Mac bundles contain only the loader. Resolve the same verified
+  // snapshot as startup, without executing its entry point or trying a fallback.
+  if (report.runtimePlatformMatches && platform.id === 'darwin' && prepared.macBootstrapHash !== undefined) {
+    try {
+      target = path.dirname(macAdapter.resolveMacAdapter({ resourcesPath, env: { NOTION_SWITCH_ROOT: root } }));
+    } catch {
+      report.action = 'Mac 接管组件快照校验失败，请从项目入口重新启动修复。';
+      report.ok = false;
+      return report;
+    }
+  }
   // The updater copies the entire src tree. Audit it rather than approving a
   // fixed list while an imported helper or newly added asset is still stale.
   const files = [];
@@ -57,20 +71,27 @@ export async function checkAiRuntime({ projectDirectory = project, root, platfor
       files.push(...expanded);
     } catch { report.invalidSource.push(manifest); }
   }
-  for (const name of new Set(files)) {
+  function compare(name, originalFile, runtimeFile, expectedHash) {
     let original;
     try {
-      const file = path.join(source, name), stat = fsImpl.lstatSync(file);
+      const stat = fsImpl.lstatSync(originalFile);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024) throw Error('Invalid source');
-      original = fsImpl.readFileSync(file);
-    } catch { if (!report.invalidSource.includes(name)) report.invalidSource.push(name); continue; }
+      original = fsImpl.readFileSync(originalFile);
+    } catch { if (!report.invalidSource.includes(name)) report.invalidSource.push(name); return; }
     report.filesCompared++;
     try {
-      const file = path.join(target, name), stat = fsImpl.lstatSync(file);
+      const stat = fsImpl.lstatSync(runtimeFile);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024) throw Error('Invalid runtime file');
-      if (createHash('sha256').update(original).digest('hex') === createHash('sha256').update(fsImpl.readFileSync(file)).digest('hex')) report.identical++;
+      const hash = createHash('sha256').update(fsImpl.readFileSync(runtimeFile)).digest('hex');
+      if ((expectedHash === undefined || hash === expectedHash) && createHash('sha256').update(original).digest('hex') === hash) report.identical++;
       else report.changed.push(name);
     } catch { report.missing.push(name); }
+  }
+  for (const name of new Set(files)) compare(name, path.join(source, name), path.join(target, name));
+  if (target !== bundled) {
+    const loader = 'macos-adapter-loader.cjs';
+    compare('bundle/' + loader, path.join(source, loader), path.join(bundled, loader), prepared.macBootstrapHash);
+    compare('scripts/desktop-compat.mjs', path.join(projectDirectory, 'scripts/desktop-compat.mjs'), path.join(path.dirname(target), 'desktop-compat.mjs'));
   }
   if (report.runtimePlatformMatches) try {
     const info = readJson(path.join(root, 'control.json'), 8192);

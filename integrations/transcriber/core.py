@@ -2,6 +2,8 @@
 逐字稿生成器 — 核心逻辑：模型管理、转写、状态持久化
 """
 
+from __future__ import annotations
+
 import json
 import hashlib
 import time

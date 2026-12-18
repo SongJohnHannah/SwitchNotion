@@ -9,7 +9,7 @@
       "path": "core.py",
       "deploy": true,
       "originalSha256": "c037e79270e4694416e2e9d329aaff68f830bc908e9db38a635487872e72b2be",
-      "stagedSha256": "924e1bef2ee2fcc03a2fb303af4d5c01ba539c2c96b724d4622134754165e11d"
+      "stagedSha256": "efe6a83a6e3beff70e50c5d2df56cbe7b517be4af17e8a85604129f0f2e78bec"
     },
     {
       "path": "app.py",
@@ -51,7 +51,7 @@
       "path": "tests/test_task_lifecycle.py",
       "deploy": true,
       "originalSha256": "edcffc2caccc0595720e3c39768b5e4c05b1cad74d91c58f69317189f030ac61",
-      "stagedSha256": "dee3abd472974dfd8015f0a91e16464ded82a0d5f18894e7135a90244e050fc4"
+      "stagedSha256": "0da54d831eeee98e44c33a0620165ccf6cd71b739388140f2843476c8c6de094"
     },
     {
       "path": "tests/test_gpu_operator.py",
@@ -63,7 +63,7 @@
       "path": "tests/test_operator_integration.py",
       "deploy": true,
       "originalSha256": null,
-      "stagedSha256": "65119f7c95d44bd8643a362f97a0300a1b22491f7360b393745b2d951bd784a8"
+      "stagedSha256": "f27f2c7f2e133f0799f797018d364e93bbd325cba6e86ab826c8717fdc865011"
     }
   ]
 }
