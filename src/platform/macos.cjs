@@ -9,7 +9,18 @@ function macos({ home, arch, execFileSync, fs }) {
   };
   return {
     id: 'darwin', label: 'macOS', capabilities: { prepareRuntime: arch === 'arm64', launchRuntime: arch === 'arm64', syncLogin: arch === 'arm64' },
-    compatibility: { enabled: true, reviewedBuilds, versionPattern: /^7\.\d+\.\d+$/, electronPattern: /^(?:44|45)\./ },
+    compatibility: {
+      enabled: true, reviewedBuilds, versionPattern: /^7\.\d+\.\d+$/, electronPattern: /^(?:44|45)\./,
+      readElectronVersion(appRoot) {
+        const file = path.join(appRoot, 'Contents', 'Frameworks', 'Electron Framework.framework', 'Resources', 'Info.plist');
+        try {
+          const info = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 }));
+          if (info.CFBundleIdentifier === 'com.github.Electron.framework' && typeof info.CFBundleVersion === 'string') return info.CFBundleVersion;
+        } catch {}
+        throw Error('无法核对 Notion 内置的 Electron 版本，保留现有原型。');
+      }
+    },
     installationLayout(candidate) {
       const absolute = path.resolve(candidate);
       return layout(path.basename(absolute) === 'Notion' && path.basename(path.dirname(absolute)) === 'MacOS'

@@ -64,6 +64,45 @@ function headerHash(bytes) {
   if (!length || length > 16 * 1024 * 1024 || length + 16 > bytes.length) throw Error('Mac ASAR 头部格式无效。');
   return createHash('sha256').update(bytes.subarray(16, 16 + length)).digest('hex');
 }
+
+// Electron Packager can bind the Info.plist dictionary to each framework slice.
+// Keep its validation flags intact and refresh only verified v1 digests in the staged copy.
+// https://github.com/electron/electron/blob/main/shell/common/asar/integrity_digest.mm
+function integrityDigest(entries) {
+  const hash = createHash('sha256');
+  for (const name of Object.keys(entries || {}).sort()) {
+    hash.update(name).update(entries[name].algorithm).update(entries[name].hash);
+  }
+  return hash.digest();
+}
+function syncFrameworkIntegrity(appRoot, before, after, fsImpl) {
+  const framework = path.join(appRoot, 'Contents/Frameworks/Electron Framework.framework/Electron Framework');
+  if (!fsImpl.existsSync(framework)) return;
+  const sentinel = Buffer.from('AGbevlPCksUGKNL8TSn7wGmJEuJsXb2A');
+  const slotSize = sentinel.length + 2 + 32;
+  const chunkSize = 4 * 1024 * 1024, buffer = Buffer.allocUnsafe(chunkSize + slotSize - 1);
+  const oldDigest = integrityDigest(before), newDigest = integrityDigest(after);
+  const fd = fsImpl.openSync(framework, 'r+');
+  try {
+    const { size } = fsImpl.fstatSync(fd), offsets = [];
+    for (let pos = 0; pos < size; pos += chunkSize) {
+      const length = Math.min(buffer.length, size - pos);
+      if (fsImpl.readSync(fd, buffer, 0, length, pos) !== length) throw Error('读取 Electron 框架未完成。');
+      const chunk = buffer.subarray(0, length);
+      for (let i = chunk.indexOf(sentinel); i !== -1 && i < chunkSize; i = chunk.indexOf(sentinel, i + 1)) {
+        const flags = i + sentinel.length;
+        if (i + slotSize > length) throw Error('Electron 完整性摘要不完整。');
+        if (chunk[flags] === 0) continue;
+        if (chunk[flags] !== 1 || chunk[flags + 1] !== 1 || !chunk.subarray(flags + 2, i + slotSize).equals(oldDigest))
+          throw Error('Electron 完整性摘要版本或内容不匹配。');
+        offsets.push(pos + flags + 2);
+      }
+    }
+    for (const offset of offsets) {
+      if (fsImpl.writeSync(fd, newDigest, 0, newDigest.length, offset) !== newDigest.length) throw Error('写入 Electron 完整性摘要未完成。');
+    }
+  } finally { fsImpl.closeSync(fd); }
+}
 function validateBundleLinks(root, fsImpl = fs) {
   const realRoot = fsImpl.realpathSync(root);
   function visit(directory) {
@@ -120,7 +159,9 @@ function createMacRuntime({ execFileSync, fsImpl = fs }) {
       }
       for (const key of ['CFBundleURLTypes', 'CFBundleDocumentTypes', 'ElectronTeamID']) if (Object.hasOwn(info, key)) plist(file, ['-remove', key]);
       // Preserve Electron integrity validation; update its expected header hash.
-      plist(file, [Object.hasOwn(info, 'ElectronAsarIntegrity') ? '-replace' : '-insert', 'ElectronAsarIntegrity', '-json', JSON.stringify({ 'Resources/app.asar': { algorithm: 'SHA256', hash: headerHash(fsImpl.readFileSync(layout.archive)) } })]);
+      const integrity = { ...info.ElectronAsarIntegrity, 'Resources/app.asar': { algorithm: 'SHA256', hash: headerHash(fsImpl.readFileSync(layout.archive)) } };
+      syncFrameworkIntegrity(layout.appRoot, info.ElectronAsarIntegrity, integrity, fsImpl);
+      plist(file, [Object.hasOwn(info, 'ElectronAsarIntegrity') ? '-replace' : '-insert', 'ElectronAsarIntegrity', '-json', JSON.stringify(integrity)]);
       // The official bundle's team-restricted entitlements cannot be carried
       // over to an ad-hoc signature. Re-sign the isolated copy without them.
       run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', layout.appRoot]);

@@ -25,10 +25,10 @@ export function installedElectronVersion(platform, layout, fsImpl = fs) {
 export function inspectInstallation(platform, layout, fsImpl = fs, inspect = inspectDesktop) {
   const original = fsImpl.readFileSync(layout.archive);
   const installed = installedElectronVersion(platform, layout, fsImpl);
-  return { original, installed, build: inspect(original, platform.compatibility, installed) };
+  return { original, installed, build: inspect(original, platform.compatibility, layout.appRoot, installed) };
 }
 
-export function inspectDesktop(original, policy = platformModule.createDesktopPlatform().compatibility, installed) {
+export function inspectDesktop(original, policy = platformModule.createDesktopPlatform().compatibility, appRoot, installed) {
   if (!policy.enabled) throw Error('此平台的 Notion 安装校验尚未审核，保留现有运行文件。');
   const reviewed = policy.reviewedBuilds;
   const hash = sha256(original), archive = readArchive(original), pkg = JSON.parse(archive.read('package.json'));
@@ -44,7 +44,7 @@ export function inspectDesktop(original, policy = platformModule.createDesktopPl
   for (const token of ['"electron"', 'web-contents-created', 'protocol.handle', 'session.fromPartition', 'whenReady', 'notion.com']) {
     if (!source.includes(token)) throw Error('Notion 所需接入点已变化，保留现有原型。');
   }
-  const declared = pkg.devDependencies?.electron;
+  const declared = pkg.devDependencies?.electron ?? (appRoot ? policy.readElectronVersion?.(appRoot) : undefined);
   const versions = [declared, installed].filter(value => value !== undefined);
   if (!versions.length || versions.some(value => typeof value !== 'string' || !/^\d+\.\d+\.\d+$/.test(value))) {
     throw Error('无法确认 Notion Electron 版本，保留现有原型。');

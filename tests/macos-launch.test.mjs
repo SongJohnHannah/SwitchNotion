@@ -1,15 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import platformModule from '../src/platform/index.cjs';
 import runtimeModule from '../src/platform/macos-runtime.cjs';
-import { ensureMacInstallation } from '../scripts/launch-macos.mjs';
+import { ensureMacInstallation, openMacWindow } from '../scripts/launch-macos.mjs';
+import { launchLock } from '../scripts/launch-lock.mjs';
 import { prepareRuntime, acceptRuntime, rollbackRuntime, updateStatus } from '../scripts/runtime-update.mjs';
 import { inspectDesktop } from '../scripts/desktop-compat.mjs';
 import { readArchive, sha256 } from '../scripts/asar.mjs';
 import { waitForRuntime } from '../scripts/runtime-health.mjs';
 const { createDesktopPlatform } = platformModule;
+
+test('a repeated Mac launch waits for the requested window without taking the updater lock', async t => {
+  const { root } = fixture(t);
+  const release = launchLock(root);
+  t.after(release);
+  for (const target of ['notion', 'settings']) {
+    let starts = 0, attempts = 0;
+    await openMacWindow(target, {
+      start() { starts++; launchLock(root); },
+      open(request) { assert.equal(request.target, target); return ++attempts === 2; },
+      delay: async () => {}
+    });
+    assert.equal(starts, 1);
+    assert.equal(attempts, 2);
+    assert.throws(() => launchLock(root), { code: 'LAUNCH_IN_PROGRESS' });
+  }
+  await assert.rejects(openMacWindow('notion', { start: () => launchLock(root), timeoutMs: 0 }), { code: 'LAUNCH_IN_PROGRESS' });
+  await assert.rejects(openMacWindow('settings', { start() { throw Error('signing failed'); } }), /signing failed/);
+});
+
+test('Mac retries a live workspace that is still restoring after the launch lock was released', async () => {
+  const pending = Object.assign(Error('restoring'), { code: 'WINDOW_NOT_READY' });
+  let attempts = 0;
+  await openMacWindow('notion', {
+    start() { throw pending; },
+    open() { if (++attempts === 1) throw pending; return true; },
+    delay: async () => {}
+  });
+  assert.equal(attempts, 2);
+});
 
 test('Mac GUI startup uses the native application helper, keeps credentials off argv and returns the real application PID', () => {
   const env = { NOTION_SWITCH_PROJECT: '/fixture/project', DEEPSEEK_API_KEY: 'synthetic-launch-key' };
@@ -90,7 +122,7 @@ test('Mac cleanup tolerates a recreated Finder file, preserves neighboring state
 
 function archive(version = '7.40.20', electron = '44.9.1') {
   const source = 'const electron=require("electron");const hooks=["session-created","web-contents-created","protocol.handle","session.fromPartition","whenReady","notion.com"];';
-  const files = { 'package.json': JSON.stringify({ name: 'Notion', productName: 'Notion', version, main: './.webpack/main', devDependencies: { electron } }), '.webpack/main/index.js': source };
+  const files = { 'package.json': JSON.stringify({ name: 'Notion', productName: 'Notion', version, main: './.webpack/main', devDependencies: electron === null ? undefined : { electron } }), '.webpack/main/index.js': source };
   const header = { files: {} }; let offset = 0; const content = [];
   for (const [name, value] of Object.entries(files)) {
     const bytes = Buffer.from(value), parts = name.split('/'); let node = header;
@@ -212,6 +244,54 @@ test('M1 upgrades to Notion 7.46.1 with Electron 45 and preserves signed bundle 
   acceptRuntime(options);
   assert.equal(fs.readFileSync(local, 'utf8'), 'fixture local state');
   assert.deepEqual(fs.readFileSync(f.source.archive), next);
+});
+
+test('Mac 7.48 without devDependencies requires a supported Electron framework from the same bundle', t => {
+  const f = fixture(t), options = { ...f, source: f.source.appRoot };
+  f.install('7.48.0', null);
+  const plist = path.join(f.source.appRoot, 'Contents/Frameworks/Electron Framework.framework/Resources/Info.plist');
+  fs.mkdirSync(path.dirname(plist), { recursive: true });
+  const write = (version, id = 'com.github.Electron.framework') =>
+    fs.writeFileSync(plist, JSON.stringify({ CFBundleVersion: version, CFBundleIdentifier: id }));
+  assert.equal(updateStatus(options).compatible, false);
+  write('45.3.1', 'other.framework');
+  assert.equal(updateStatus(options).compatible, false);
+  write('46.0.0');
+  assert.throws(() => prepareRuntime(options), /Electron/);
+  write('45.3.1');
+  assert.equal(ensureMacInstallation({ root: f.root, platform: f.platform }), true);
+  assert.equal(updateStatus(options).originalVersion, '7.48.0');
+  assert.equal(prepareRuntime({ ...options, syncOriginal: true }).version, '7.48.0');
+  f.install('7.48.0', '46.0.0');
+  assert.equal(updateStatus(options).compatible, false);
+});
+
+test('Mac refreshes enabled Electron integrity digests across slices only in the staged framework', t => {
+  const f = fixture(t), options = { ...f, source: f.source.appRoot };
+  const relative = 'Contents/Frameworks/Electron Framework.framework/Electron Framework';
+  const file = path.join(f.source.appRoot, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const sentinel = Buffer.from('AGbevlPCksUGKNL8TSn7wGmJEuJsXb2A');
+  const digest = archive => createHash('sha256').update('Resources/app.asarSHA256' + runtimeModule.headerHash(archive)).digest();
+  const framework = archive => Buffer.concat([Buffer.alloc(4 * 1024 * 1024 - 10),
+    sentinel, Buffer.from([1, 1]), digest(archive), sentinel, Buffer.alloc(34), sentinel, Buffer.from([1, 1]), digest(archive)]);
+  const original = framework(fs.readFileSync(f.source.archive));
+  fs.writeFileSync(file, original);
+  assert.equal(prepareRuntime(options).pendingValidation, true);
+  const staged = f.platform.runtimeLayout(path.join(f.root, 'runtime'));
+  assert.deepEqual(fs.readFileSync(path.join(staged.appRoot, relative)), framework(fs.readFileSync(staged.archive)));
+  assert.deepEqual(fs.readFileSync(file), original);
+});
+
+test('Mac rejects unknown or mismatched framework integrity before signing', t => {
+  const f = fixture(t);
+  const file = path.join(f.source.appRoot, 'Contents/Frameworks/Electron Framework.framework/Electron Framework');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (const version of [1, 2]) {
+    fs.writeFileSync(file, Buffer.concat([Buffer.from('AGbevlPCksUGKNL8TSn7wGmJEuJsXb2A'), Buffer.from([1, version]), Buffer.alloc(32)]));
+    assert.throws(() => prepareRuntime({ ...f, source: f.source.appRoot }), /完整性摘要/);
+  }
+  assert.equal(f.calls.some(call => call.args.includes('--force')), false);
 });
 
 test('a corrupt source integrity header is rejected before copying the Mac bundle', t => {
