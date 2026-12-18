@@ -13,7 +13,8 @@ const { renderDocument } = require('../src/collection/notion.cjs');
 const { prepareLocalOutput, writeLocalOutput } = require('../src/collection/local-output.cjs');
 
 test('summaries put only grounded source excerpts in the final evidence toggle in Notion and local Markdown', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'collection-summary-evidence-'));
+  // macOS exposes the temporary directory through /var, a symlink rejected by ownedExport.
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'collection-summary-evidence-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const document = normalizeDocument({ url: 'https://example.com/video', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
   const [video] = document.nodes;

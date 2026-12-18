@@ -15,6 +15,7 @@ export interface CompatibilityPolicy {
   reviewedBuilds: Readonly<Record<string, string>>;
   versionPattern: RegExp;
   electronPattern: RegExp;
+  readElectronVersion?(appRoot: string): string;
 }
 export interface PlatformOptions {
   id?: 'win32' | 'darwin';

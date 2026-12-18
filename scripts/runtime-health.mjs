@@ -16,15 +16,18 @@ export async function openRunningWindow({ root, target }) {
       typeof info.token !== 'string' || !info.token) return false;
   try { process.kill(info.pid, 0); } catch (error) { if (error.code === 'ESRCH') return false; }
   const url = `http://127.0.0.1:${info.port}`, headers = { authorization: `Bearer ${info.token}` };
+  let pending = false;
   try {
     const response = await fetch(url + '/' + target + '/open', { method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(timeout) });
+    pending = response.status === 503;
     if (response.ok && (await response.json())?.opened === true) return true;
-  } catch {}
+  } catch (cause) { pending = cause.name === 'TimeoutError'; }
   let running = false;
   try {
     const response = await fetch(url + '/status', { headers, redirect: 'error', signal: AbortSignal.timeout(3000) });
     running = response.ok && (await response.json())?.pid === info.pid;
   } catch {}
+  if (running && pending) throw Object.assign(Error(error), { code: 'WINDOW_NOT_READY' });
   if (running) throw Error(error);
   return false;
 }

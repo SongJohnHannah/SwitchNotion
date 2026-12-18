@@ -203,7 +203,8 @@ export function updateStatus({ root = stateRoot, platform = createDesktopPlatfor
   try {
     platform.requireCapability('prepareRuntime');
     if (!source) throw Error('未找到完整的官方 Notion 安装。');
-    candidate = inspectDesktop(fs.readFileSync(platform.installationLayout(source).archive), platform.compatibility);
+    const layout = platform.installationLayout(source);
+    candidate = inspectDesktop(fs.readFileSync(layout.archive), platform.compatibility, layout.appRoot);
   }
   catch (e) { error = e.message; }
   const held = last?.heldHash && last.heldHash === candidate?.hash;
@@ -272,7 +273,7 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     let original, build, sourceError;
     try {
       if (!sourceLayout || !platform.findInstallation(source, root)) throw Error('未找到完整的官方 Notion 安装，保留现有原型。');
-      original = fs.readFileSync(originalPath); build = inspectDesktop(original, platform.compatibility);
+      original = fs.readFileSync(originalPath); build = inspectDesktop(original, platform.compatibility, sourceLayout.appRoot);
     } catch (error) {
       // An incompatible official update must not prevent fixes to an already
       // working, unchanged Mac bundle. Explicit upgrades still fail closed.
