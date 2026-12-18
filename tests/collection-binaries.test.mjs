@@ -38,7 +38,7 @@ test('an unverified downloader update is rejected and the existing installation 
   assert.equal(fs.readFileSync(f.external, 'utf8'), 'existing-system-downloader'); assert.equal(fs.existsSync(f.local), false);
 });
 
-test('Mac skips non-executable media tools while Windows keeps its executable-extension rules', { skip: process.platform === 'win32' }, t => {
+test('Mac skips non-executable media tools while Windows keeps its executable-extension rules', { skip: process.platform === 'win32' && 'platform:darwin' }, t => {
   const parent = path.resolve('.notion-switch'), root = fs.mkdtempSync(path.join(parent, 'test-media-mode-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const name = 'notion-fixture-media-tool', file = path.join(root, name);

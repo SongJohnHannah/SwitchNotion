@@ -1,5 +1,6 @@
 import path from 'node:path';
 import vm from 'node:vm';
+import fs from './native-fs.mjs';
 import { readArchive, sha256 } from './asar.mjs';
 import windowsModule from '../src/platform/windows.cjs';
 import platformModule from '../src/platform/index.cjs';
@@ -8,7 +9,26 @@ export const reviewedBuilds = windowsModule.reviewedBuilds;
 export function assertReviewedBuild(version, hash) {
   if (!reviewedBuilds[version] || reviewedBuilds[version] !== hash) throw Error('Unreviewed Notion build.');
 }
-export function inspectDesktop(original, policy = platformModule.createDesktopPlatform().compatibility) {
+// Windows Notion 7.48.0 omits devDependencies from its packaged manifest.
+// The version file belongs to the installation, not the running launcher.
+export function installedElectronVersion(platform, layout, fsImpl = fs) {
+  if (platform.id !== 'win32') return undefined;
+  const file = path.join(layout.appRoot, 'version');
+  try {
+    const stat = fsImpl.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (stat.isFile() && stat.size <= 64) return fsImpl.readFileSync(file, 'utf8').trim();
+  } catch {}
+  throw Error('无法确认 Notion Electron 版本，保留现有原型。');
+}
+
+export function inspectInstallation(platform, layout, fsImpl = fs, inspect = inspectDesktop) {
+  const original = fsImpl.readFileSync(layout.archive);
+  const installed = installedElectronVersion(platform, layout, fsImpl);
+  return { original, installed, build: inspect(original, platform.compatibility, installed) };
+}
+
+export function inspectDesktop(original, policy = platformModule.createDesktopPlatform().compatibility, installed) {
   if (!policy.enabled) throw Error('此平台的 Notion 安装校验尚未审核，保留现有运行文件。');
   const reviewed = policy.reviewedBuilds;
   const hash = sha256(original), archive = readArchive(original), pkg = JSON.parse(archive.read('package.json'));
@@ -24,7 +44,13 @@ export function inspectDesktop(original, policy = platformModule.createDesktopPl
   for (const token of ['"electron"', 'web-contents-created', 'protocol.handle', 'session.fromPartition', 'whenReady', 'notion.com']) {
     if (!source.includes(token)) throw Error('Notion 所需接入点已变化，保留现有原型。');
   }
-  if (!policy.electronPattern.test(pkg.devDependencies?.electron || '')) throw Error('Notion Electron 主版本已变化，保留现有原型。');
+  const declared = pkg.devDependencies?.electron;
+  const versions = [declared, installed].filter(value => value !== undefined);
+  if (!versions.length || versions.some(value => typeof value !== 'string' || !/^\d+\.\d+\.\d+$/.test(value))) {
+    throw Error('无法确认 Notion Electron 版本，保留现有原型。');
+  }
+  if (versions.some(value => !policy.electronPattern.test(value))) throw Error('Notion Electron 主版本已变化，保留现有原型。');
+  if (declared && installed && declared !== installed) throw Error('Notion Electron 版本信息不一致，保留现有原型。');
   new vm.Script(source, { filename: entry });
   return { version: pkg.version, hash, entry, compatibility: reviewed[pkg.version] ? 'reviewed' : 'structural' };
 }

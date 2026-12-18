@@ -8,7 +8,12 @@ p{font-size:13px}.button{font-size:13px}.workspace-title{font-size:15px}.workspa
 #client-updates-card{margin-bottom:18px}
 .update-checklist{margin-top:24px}.update-checklist h3{font-size:14px}.update-checklist-scroll{overflow-x:auto;margin-top:12px}
 .update-checklist table{border-collapse:collapse;width:100%;font-size:12px;text-align:left;line-height:1.5}
-.update-checklist th,.update-checklist td{border-bottom:1px solid #e3e9f1;padding:10px 8px;vertical-align:top}
+#update-repairs{color:#a93229;font-weight:600}
+.update-checklist tr[data-state=waiting]{color:#8b5800}
+.update-checklist tr[data-state=failed]{background:#fff5f4}
+#client-updates-card .check-label{margin:12px 0;font-weight:500}
+#client-updates-card .check-label input{flex:none}
+.update-checklist th,.update-checklist td{overflow-wrap:anywhere;border-bottom:1px solid #e3e9f1;padding:10px 8px;vertical-align:top}
 .update-checklist th:first-child{width:52%}.update-checklist thead th{color:#647184}
 .update-checklist [data-state=running]{background:#edf4ff}.update-checklist td[data-state=passed] .checklist-status,.update-checklist tr[data-state=passed]>td:nth-child(2) .checklist-status{color:#26724e}
 .update-checklist td[data-state=failed] .checklist-status,.update-checklist tr[data-state=failed]>td:nth-child(2) .checklist-status{color:#a93229}

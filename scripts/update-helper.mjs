@@ -7,23 +7,31 @@ import platformModule from '../src/platform/index.cjs';
 platformModule.createDesktopPlatform().requireCapability('prepareRuntime');
 
 const mode = process.argv[2], parentPid = Number(process.argv[3]), live = mode === 'client-live';
-if (!['update', 'rollback', 'client', 'client-live'].includes(mode) || !Number.isSafeInteger(parentPid) || parentPid <= 0 || parentPid === process.pid || !process.connected) throw Error('Invalid update helper invocation');
-const plan = mode === 'client' || live ? { before: process.argv[4], after: process.argv[5] } : null;
+const checkOnly = mode === 'client-local' || mode === 'client-check';
+if ((!checkOnly && !['update', 'rollback', 'client', 'client-live', 'client-gpu'].includes(mode)) || !Number.isSafeInteger(parentPid) || parentPid <= 0 || parentPid === process.pid || !process.connected) throw Error('Invalid update helper invocation');
+const plan = mode === 'client' || live || checkOnly ? { before: process.argv[4], after: process.argv[5] } : null;
 if (plan && ![plan.before, plan.after].every(value => /^[a-f\d]{40}$/.test(value || ''))) throw Error('Invalid client update revisions');
 process.send({ ready: true });
+if (mode === 'client-gpu') {
+  const { retryGpu } = await import('./update-validation.mjs');
+  await retryGpu(path.resolve(import.meta.dirname, '..'), stateRoot, process.argv[4]);
+  process.exit(0);
+}
 const alive = () => { try { process.kill(parentPid, 0); return true; } catch { return false; } };
 async function waitForExit() {
   const until = Date.now() + 30000;
   while (alive() && Date.now() < until) await sleep(250);
   if (alive()) throw Error('原型尚未完全退出，请结束任务后重新更新。');
 }
-if (!live) try { await waitForExit(); } catch {
+if (!live && !checkOnly) try { await waitForExit(); } catch {
   fs.writeFileSync(path.join(stateRoot, 'update-status.json'), JSON.stringify({ status: 'blocked', message: '原型尚未完全退出，更新未应用。请退出原型后重新启动。', checkedAt: new Date().toISOString() }));
   process.exit(1);
 }
 if (plan) {
   const { applyClientUpdate } = await import('./client-update-helper.mjs');
   const applied = await applyClientUpdate({ root: stateRoot, project: path.resolve(import.meta.dirname, '..'), plan,
+    checkOnly, local: mode === 'client-local', external: process.argv[6],
+    validate: async options => (await import('./update-validation.mjs')).validateUpdate(options),
     ...(live ? { parentStillRunning: alive, async beforeRestart() {
       if (alive() && process.connected) {
         const allowed = await new Promise(resolve => {

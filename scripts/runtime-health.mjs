@@ -38,7 +38,7 @@ export async function waitForRuntime({ root, pid, timeoutMs = 15000, requireVisi
     try {
       const info = JSON.parse(fs.readFileSync(path.join(root, 'control.json'), 'utf8'));
       if (info.pid === pid) {
-        const response = await fetchImpl(`http://127.0.0.1:${info.port}/status`, { headers: { authorization: `Bearer ${info.token}` }, signal: AbortSignal.timeout(750) });
+        const response = await fetchImpl(`http://127.0.0.1:${info.port}/status`, { headers: { authorization: `Bearer ${info.token}` }, signal: AbortSignal.timeout(3000) });
         if (response.ok) {
           const status = await response.json();
           onObservation({ state: 'status', pid, reportedPid: status.pid, ready: !!status.appReady,
@@ -46,10 +46,10 @@ export async function waitForRuntime({ root, pid, timeoutMs = 15000, requireVisi
           if (status.pid === pid && status.appReady) {
             if (status.windows?.some(window => !window.destroyed && !window.quickSearch &&
               (!requireVisibleWindow || window.visible === true && !window.minimized))) return true;
-            if (activationAttempts < 3 && Date.now() >= nextActivation) {
-              activationAttempts++; nextActivation = Date.now() + 500;
+            if (Date.now() >= nextActivation) {
+              nextActivation = Date.now() + Math.min(15000, 500 * 2 ** activationAttempts++);
               await fetchImpl(`http://127.0.0.1:${info.port}/notion/open`, { method: 'POST',
-                headers: { authorization: `Bearer ${info.token}` }, signal: AbortSignal.timeout(1500) });
+                headers: { authorization: `Bearer ${info.token}` }, signal: AbortSignal.timeout(5000) });
             }
           }
         }

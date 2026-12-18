@@ -3,6 +3,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Net;
+using System.Text.RegularExpressions;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -10,13 +13,47 @@ using System.Windows.Forms;
 
 internal static class NotionSwitchLauncher
 {
+    internal static readonly string Started = ((Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks -
+        new DateTime(1970, 1, 1).Ticks) / TimeSpan.TicksPerMillisecond).ToString(CultureInfo.InvariantCulture);
+
+    // Fast path only for this installation's already running main window.
+    // Stale state, a different executable or a timeout uses the normal launcher.
+    private static bool Restore(string root)
+    {
+        try
+        {
+            if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("NOTION_SWITCH_ROOT"))) return false;
+            string state = Path.Combine(root, ".notion-switch");
+            string file = Path.Combine(state, "control.json");
+            if (!File.Exists(file) || new FileInfo(file).Length > 512) return false;
+            Match m = Regex.Match(File.ReadAllText(file), @"^\{""port"":([0-9]{1,5}),""pid"":([0-9]{1,10}),""token"":""([0-9a-f]{64})""\}$");
+            if (!m.Success) return false;
+            int port = Int32.Parse(m.Groups[1].Value);
+            if (port < 1 || port > 65535) return false;
+            using (Process p = Process.GetProcessById(Int32.Parse(m.Groups[2].Value)))
+            {
+                if (!String.Equals(p.MainModule.FileName, Path.Combine(state, "runtime", "Notion.exe"), StringComparison.OrdinalIgnoreCase)) return false;
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/notion/open");
+                req.Method = "POST";
+                req.ContentLength = 0;
+                req.Proxy = null;
+                req.AllowAutoRedirect = false;
+                req.Timeout = req.ReadWriteTimeout = 1500;
+                req.Headers[HttpRequestHeader.Authorization] = "Bearer " + m.Groups[3].Value;
+                req.Headers["X-Notion-Switch-Started"] = Started;
+                using (HttpWebResponse res = (HttpWebResponse)req.GetResponse())
+                using (StreamReader body = new StreamReader(res.GetResponseStream()))
+                    return res.StatusCode == HttpStatusCode.OK && body.ReadToEnd() == "{\"opened\":true}" && !p.HasExited;
+            }
+        }
+        catch (Exception) { return false; }
+    }
+
     [STAThread]
     private static void Main()
     {
         try
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
             string root = AppDomain.CurrentDomain.BaseDirectory;
             string script = Path.Combine(root, "scripts", "launch.ps1");
             if (!File.Exists(script)) throw new Exception("请先完整解压 NotionSwitch，再双击启动程序。");
@@ -38,6 +75,9 @@ internal static class NotionSwitchLauncher
                     if (!first) { wake.Set(); return; }
                     try
                     {
+                        if (target == "notion" && Restore(root)) return;
+                        Application.EnableVisualStyles();
+                        Application.SetCompatibleTextRenderingDefault(false);
                         using (LaunchWindow window = new LaunchWindow(root, script, target, wake)) Application.Run(window);
                     }
                     finally { mutex.ReleaseMutex(); }
@@ -61,7 +101,8 @@ internal sealed class LaunchWindow : Form
     private readonly System.Windows.Forms.Timer timer;
     private Process child;
     private string failure;
-    private bool finished;
+    private bool finished, direct;
+    private readonly StringBuilder launchLog = new StringBuilder();
 
     internal LaunchWindow(string root, string script, string target, EventWaitHandle wake)
     {
@@ -100,6 +141,12 @@ internal sealed class LaunchWindow : Form
 
     private void StartLaunch()
     {
+        direct = target == "notion" && File.Exists(Path.Combine(root, "bin", "node.exe"));
+        StartChild();
+    }
+
+    private void StartChild()
+    {
         try
         {
             ProcessStartInfo start = new ProcessStartInfo
@@ -115,7 +162,14 @@ internal sealed class LaunchWindow : Form
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
+            if (direct)
+            {
+                start.FileName = Path.Combine(root, "bin", "node.exe");
+                start.Arguments = "\"" + Path.Combine(root, "scripts", "open-notion.mjs") + "\"";
+                start.EnvironmentVariables["NOTION_SWITCH_WINDOWS_BOOTSTRAP"] = "1";
+            }
             start.EnvironmentVariables["NOTION_SWITCH_LAUNCHER_UI"] = "1";
+            start.EnvironmentVariables["NOTION_SWITCH_STARTED_MS"] = NotionSwitchLauncher.Started;
             child = new Process { StartInfo = start };
             child.OutputDataReceived += Receive;
             // Drain stderr too, even when a helper emits more than a pipe buffer.
@@ -134,6 +188,7 @@ internal sealed class LaunchWindow : Form
         if (line == null || IsDisposed || Disposing) return;
         try
         {
+            if (direct) launchLog.AppendLine(line);
             if (line.StartsWith(StatusPrefix, StringComparison.Ordinal))
                 BeginInvoke(new Action(delegate { if (!finished) status.Text = line.Substring(StatusPrefix.Length); }));
             else if (line.StartsWith(ErrorPrefix, StringComparison.Ordinal))
@@ -150,9 +205,23 @@ internal sealed class LaunchWindow : Form
         }
         if (child != null && child.HasExited)
         {
-            // The tagged failure message is normally delivered before exit;
-            // retain a useful fallback when PowerShell itself cannot start.
-            Finish(child.ExitCode == 0 ? null : failure ?? "NotionSwitch 启动未完成。请查看项目内 .notion-switch\\launcher-last.log 后重试。");
+            if (direct)
+            {
+                child.WaitForExit(); // drain async stdout before reading the log
+                if (child.ExitCode == 20)
+                {
+                    // Source selection and the installation picker belong to launch.ps1.
+                    timer.Stop(); child.Dispose(); child = null; direct = false;
+                    StartChild(); return;
+                }
+                string log = launchLog.ToString();
+                try { File.WriteAllText(Path.Combine(root, ".notion-switch", "launcher-last.log"), log); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (log.Contains("\"runtimeRestored\":true"))
+                    failure = "新版本未通过启动检查，已恢复上一个原型。";
+            }
+            Finish(child.ExitCode == 0 ? failure : failure ?? "NotionSwitch 启动未完成。请查看项目内 .notion-switch\\launcher-last.log 后重试。");
         }
     }
 

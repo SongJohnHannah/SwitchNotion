@@ -10,6 +10,7 @@ function fixture(arch = 'x64') {
   const fsImpl = {
     readFileSync(file) { if (!files.has(file)) throw Object.assign(Error('missing'), { code: 'ENOENT' }); return files.get(file); },
     existsSync: file => files.has(file),
+    lstatSync: file => files.has(file) ? { isFile: () => true, size: files.get(file).length } : undefined,
     statSync(file) { if (!files.has(file)) throw Error('missing'); return { isFile: () => true }; }
   };
   const native = desktop.createDesktopPlatform({ id: 'win32', arch, fs: fsImpl });

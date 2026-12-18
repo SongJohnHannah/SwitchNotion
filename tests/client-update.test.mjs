@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import clientModule from '../src/client-update.cjs';
@@ -8,7 +9,7 @@ import { SpeechSettings } from '../src/speech/settings.cjs';
 import { applyClientUpdate } from '../scripts/client-update-helper.mjs';
 const { ClientUpdate, approvedRemote } = clientModule;
 function fixture(t) {
-  const parent = path.resolve('.notion-switch'), dir = fs.mkdtempSync(path.join(parent, 'test-client-update-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-client-update-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const seed = path.join(dir, 'seed'), remote = path.join(dir, 'remote.git'), project = path.join(dir, 'project'), root = path.join(dir, 'state');
   fs.mkdirSync(seed); fs.mkdirSync(root);

@@ -1,6 +1,7 @@
 const { createHash } = require('node:crypto');
 const { modules: macModules } = require('./compat/macos-reviewed.json');
 const reviewed = {
+  '34706': { '811656': { hashes: ['312168351b63e8afd10faffe7a0cb4c728640b5640ff509d499d327755f66782'] } },
   '95271': { '811656': { hashes: ['f2be3eb51416adf2699c8fd44fdf7cdecfb53ab21b299dbf77e57acafe74d801',
     // Reviewed override-expiry helper release, also repacked on November 18.
     '7695a27f56e7fb061158d9558a3309c757c7e77b3ca3fec274872990d63b854f'] } },
@@ -41,7 +42,7 @@ function stableAvailability(module) {
 // change is byte-identical. Surrounding modules are never patched or trusted
 // as evidence that a changed permission/availability module is compatible.
 function matchModule(source, asset) {
-  const match = /^(95271|96975|32453|17521|89269|17048)-[a-f\d]{16}\.js$/.exec(asset), groups = match && reviewed[match[1]];
+  const match = /^(34706|95271|96975|32453|17521|89269|17048)-[a-f\d]{16}\.js$/.exec(asset), groups = match && reviewed[match[1]];
   if (!groups || typeof source !== 'string' || source.length > 2 * 1024 * 1024) return null;
   const boundaries = [...source.matchAll(/(?:^|[,{])(\d+)\([A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*\)\{/g)];
   const found = [];

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import speech from '../src/speech-provider.cjs';
+import { OperatorSessionClient } from '../src/speech/operator-session-client.cjs';
 import audio from '../src/meeting-audio.cjs';
 import client from '../src/speech/client.cjs';
 
 test('real offline GPU preserves English and Chinese sentence endings through two consecutive stops',
   process.env.NOTION_SWITCH_TEST_GPU === '1' ? { timeout: 120000 } : { skip: 'Explicit local GPU fixture test' }, async () => {
-    const root = path.resolve('.notion-switch'), runtime = JSON.parse(fs.readFileSync(path.join(root, 'speech.local.json'))).runtime;
-    const provider = new speech.SpeechProvider({ root, runtime }); provider.retain();
+    const root = path.resolve('.notion-switch');
+    const provider = new OperatorSessionClient({ root }); provider.retain();
     const blockId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', spaceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     try {
       const decode = name => speech.decodeWav(fs.readFileSync(path.resolve('research/speech-fixtures/' + name + '.wav'))).pcm;
@@ -39,5 +40,5 @@ test('real offline GPU preserves English and Chinese sentence endings through tw
       console.log(JSON.stringify({ sample: sample.name, model: provider.status().model, durationSeconds: seconds, partialFrameSeconds: tail.length / (16000 * 4), finalSentencePresent: true }));
       session.close();
       }
-    } finally { provider.close(); }
+    } finally { await provider.close(); }
   });

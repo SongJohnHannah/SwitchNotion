@@ -9,7 +9,7 @@ export function testFiles(project) {
   return fs.readdirSync(directory).filter(name => name.endsWith('.test.mjs')).sort().map(name => path.join('tests', name));
 }
 
-export async function runProjectTests({ project, root, timeoutMs = 720000, perTestMs = 120000, spawnImpl = spawn, onGroup } = {}) {
+export async function runProjectTests({ project, root, timeoutMs = 3600000, perTestMs = 900000, spawnImpl = spawn, onGroup } = {}) {
   const files = testFiles(project);
   if (!files.length) return { ok: false, missing: true };
   fs.mkdirSync(root, { recursive: true });
@@ -32,8 +32,10 @@ export async function runProjectTests({ project, root, timeoutMs = 720000, perTe
       onGroup?.(group.id, { auto: 'running' });
       const outcome = await runGroup(group.files, { project, env, descriptor, perTestMs, deadline, spawnImpl });
       const { passed, failed, skipped } = outcome.counts;
-      const auto = outcome.ok ? passed ? skipped ? 'partial' : 'passed' : 'skipped' : 'failed';
-      onGroup?.(group.id, { auto, passed, failed, skipped, timedOut: !!outcome.timedOut });
+      const auto = outcome.ok ? passed ? skipped > outcome.notApplicable ? 'partial' : 'passed' : 'skipped' : 'failed';
+      onGroup?.(group.id, { auto, passed, failed, skipped, timedOut: !!outcome.timedOut,
+        detail: outcome.timedOut ? '测试超时' : outcome.ok ? (outcome.notApplicable ? '已跳过仅适用于 Mac 的用例' : '') :
+          (outcome.failures.join('、') || group.name) + ' · 见 client-update-tests.log' });
       if (outcome.timedOut) return { ok: false, timedOut: true, log };
       if (!outcome.ok) { ok = false; lastCode = outcome.code; }
     }
@@ -46,8 +48,20 @@ async function runGroup(files, { project, env, descriptor, perTestMs, deadline, 
   const child = spawnImpl(process.execPath, ['--test', '--test-concurrency=2', '--test-reporter=tap', '--test-timeout=' + perTestMs, ...files], {
     cwd: project, env, windowsHide: true, stdio: ['ignore', 'pipe', descriptor]
   });
-  let tail = '';
-  const capture = chunk => { fs.writeSync(descriptor, chunk); tail = (tail + chunk).slice(-32768); };
+  let tail = '', partial = '', notApplicable = 0;
+  const failures = [];
+  child.stdout.setEncoding('utf8');
+  const capture = chunk => {
+    fs.writeSync(descriptor, chunk);
+    tail = (tail + chunk).slice(-32768);
+    const lines = (partial + chunk).split(/\r?\n/);
+    partial = lines.pop().slice(-512);
+    for (const line of lines) {
+      if (process.platform === 'win32' && line.endsWith(' # SKIP platform:darwin')) notApplicable++;
+      const failed = /^not ok \d+ - (.+)/.exec(line);
+      if (failed && failures.length < 3) failures.push(failed[1].slice(0, 120));
+    }
+  };
   child.stdout.on('data', capture);
   const outcome = await new Promise(resolve => {
     let settled = false, timedOut = false, grace;
@@ -62,6 +76,7 @@ async function runGroup(files, { project, env, descriptor, perTestMs, deadline, 
   });
   child.stdout.off('data', capture);
   const counts = { passed: 0, failed: 0, skipped: 0 };
-  for (const match of tail.matchAll(/^# (pass|fail|skipped) (\d+)\s*$/gm)) counts[{ pass: 'passed', fail: 'failed', skipped: 'skipped' }[match[1]]] = Number(match[2]);
-  return { ...outcome, counts };
+  for (const match of tail.matchAll(/^# (pass|fail|skipped|cancelled) (\d+)\s*$/gm)) counts[{ pass: 'passed', fail: 'failed', cancelled: 'failed', skipped: 'skipped' }[match[1]]] += Number(match[2]);
+  if (!outcome.ok && !counts.failed) counts.failed = 1;
+  return { ...outcome, counts, failures, notApplicable };
 }

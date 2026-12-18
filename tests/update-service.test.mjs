@@ -78,8 +78,11 @@ test('Switch Notion code updates use their own action and fixed revisions withou
   assert.equal(f.restarted(), true);
 });
 test('current code, download failures, active recordings and tasks started during downloading never restart the app', async t => {
-  const current = fixture(t, { clientUpdates: { prepare: async () => ({ available: false }), save() {} } });
-  assert.equal((await current.service.request('update.client')).ok, true); assert.equal(current.restarted(), false); assert.equal(current.service.updating, false);
+  const current = fixture(t, { clientUpdates: { prepare: async () => ({ available: false, before: 'a'.repeat(40), after: 'a'.repeat(40) }), save() {} } });
+  assert.equal((await current.service.request('update.client')).ok, true); assert.equal(current.restarted(), false); assert.equal(current.service.updating, true);
+  assert.equal(current.calls[0].args[1], 'client-check');
+  current.workers[0].emit('exit', 0);
+  assert.equal(current.service.updating, false);
   const failed = fixture(t, { clientUpdates: { prepare: async () => { throw Error('网络未连接'); }, save() {} } });
   assert.equal((await failed.service.request('update.client')).ok, false); assert.equal(failed.restarted(), false); assert.equal(failed.service.updating, false);
   let busy = true;

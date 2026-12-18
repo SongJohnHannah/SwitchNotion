@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import desktop from '../src/platform/index.cjs';
 import speech from '../src/speech/platform.cjs';
-import { inspectDesktop } from './desktop-compat.mjs';
+import { inspectDesktop, inspectInstallation } from './desktop-compat.mjs';
 import { stateRoot } from './runtime-update.mjs';
 
 // Read-only: no preparation, downloads, login reads, or native permission prompts.
@@ -24,7 +24,7 @@ export function checkWindows({ root = stateRoot, platform = desktop.createDeskto
     const source = platform.discoverInstallation(root);
     if (!source) add('installation', 'fail', '未找到官方 Notion，请安装后重新检测或通过启动窗口选择。');
     else {
-      const build = inspect(fsImpl.readFileSync(source.archive), platform.compatibility);
+      const { build } = inspectInstallation(platform, source, fsImpl, inspect);
       add('installation', 'pass', `官方 Notion ${build.version} 通过${build.compatibility === 'reviewed' ? '已审核哈希' : '结构'}检查。`);
     }
   } catch { add('installation', 'fail', 'Notion 安装无法读取或接入结构不兼容，请通过启动入口查看检查结果。'); }

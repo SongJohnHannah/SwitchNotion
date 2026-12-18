@@ -6,10 +6,10 @@ const { modules: macModules } = require('./macos-reviewed.json');
 const { adaptTranscriptParagraphs, stopWithAudioFlush } = require('../speech/client.cjs');
 const cache = new Map(), ids = Object.keys(reviewed);
 const hint = new RegExp('(?:^|[,{])\\s*(?:' + ids.join('|') + ')\\s*\\(');
-const knownAsset = /^(?:95271|96975|32453|58104|17521|89269|17048|57590|51103)-[a-f\d]{16}\.js$/;
+const knownAsset = /^(?:34706|95271|96975|32453|58104|17521|89269|91814|17048|57590|51103)-[a-f\d]{16}\.js$/;
 const scriptAsset = /^\d+-[a-f\d]{16}\.js$/;
 const digest = source => createHash('sha256').update(source).digest('hex');
-const likelyTarget = (source, asset) => knownAsset.test(asset) || typeof source === 'string' && (hint.test(source) || /[,{]\s*(?:414741|175529|697264|372201|329462)\s*\(/.test(source));
+const likelyTarget = (source, asset) => knownAsset.test(asset) || typeof source === 'string' && (hint.test(source) || /[,{]\s*(?:414741|175529|697264|372201|329462|837559)\s*\(/.test(source));
 
 function chunkProperties(source) {
   if (typeof source !== 'string' || source.length > 2 * 1024 * 1024) throw Error('Unsupported script size');

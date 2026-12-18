@@ -29,6 +29,7 @@ const anchor = /let [A-Za-z_$][\w$]*=\(null==\(r=\(o=e\[u\]\)\.isOverrideAllowed
 // helper and renames its feature binding. Select by exact module bytes so
 // repacking unrelated neighbours does not reintroduce the hosted quota gate.
 const availabilityProfiles = {
+  '312168351b63e8afd10faffe7a0cb4c728640b5640ff509d499d327755f66782': { feature: 'd', anchor: /let b=\(null==\(r=\(o=e\[d\]\)\.isOverrideAllowed\)\?void 0:r\.call\(o,n\.data\)\)\?\?!0/g },
   '7695a27f56e7fb061158d9558a3309c757c7e77b3ca3fec274872990d63b854f': { feature: 'd', anchor: /let v=\(null==\(r=\(o=e\[d\]\)\.isOverrideAllowed\)\?void 0:r\.call\(o,n\.data\)\)\?\?!0/g }
 };
 // A fully reviewed page-local handshake takes precedence over the older
@@ -36,7 +37,7 @@ const availabilityProfiles = {
 const useSpeechVariant = (source, asset, known) => speechVariants.isMacSpeechCandidate(source, asset) &&
   (!known || speechVariants.hasReviewedSpeechModule(source, asset));
 function adaptClient(source, asset, { localSpeechEnabled = false, audioEndpoint, inputMode = 'meeting', onAdaptation } = {}) {
-  const matched = /^(?:95271|96975|32453|17521|89269|17048)-[a-f\d]{16}\.js$/.test(asset) ? matchModule(source, asset) : null;
+  const matched = /^(?:34706|95271|96975|32453|17521|89269|17048)-[a-f\d]{16}\.js$/.test(asset) ? matchModule(source, asset) : null;
   if (clientVariants.isMacClientAsset(asset)) return clientVariants.adaptMacClient(source, asset, { localSpeechEnabled, audioEndpoint, inputMode, onAdaptation });
   if (useSpeechVariant(source, asset, reviewedAssets[asset] || matched))
     return speechVariants.adaptMacSpeech(source, asset, { localSpeechEnabled, audioEndpoint, inputMode, onAdaptation });

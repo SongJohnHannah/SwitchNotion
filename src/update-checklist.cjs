@@ -14,7 +14,7 @@ const features = [
   ['workspace', '页面工具与写入审批', '在测试页确认一次写入、取消一次写入，核对页面结果。', /^(agent-tools|notion-(blocks|collaboration|databases|mutations|pages|routing|write-rejection))/],
   ['calendar', '日历连接与事件', '在测试日历查询空闲并创建、修改一条非重复事件。', /^(calendar-|native-calendar)/],
   ['connections', 'MCP、可见浏览器与后台任务', '用测试连接验证 MCP、浏览器确认和后台触发。', /^(mcp-|background-agent|ai-browser)/],
-  ['meeting', '会议录音、转录与摘要', '做两段短录音，核对麦克风、系统声、尾句、音频回放和摘要。', /^(check-meeting|macos-speech|meeting-|speech-(native|input|recording|stop|segmentation)\.)/],
+  ['meeting', '会议录音、转录与摘要', '做两段短录音，核对麦克风、系统声、尾句、音频回放和摘要。', /^(check-meeting|macos-speech|meeting-|speech-(native|input|recording|renderer-check|stop|segmentation)\.)/],
   ['speech', '语音引擎与本地文件转写', '用合成音频检查本地／云端引擎、进度、停止和结果导出。', /^(gpu-|media-transcript|native-fp16|prepare-windows-gpu|settings-speech|speech|unified-benchmark|vendor-windows-gpu|whole120)/],
   ['collection', '快捷收集、下载与媒体处理', '用公开测试链接检查各渠道收集、附件归档和失败重试。', /^(collection-|notion-media-transfer|operator-|video-optimization)/],
   ['network', '直连网络与网页模块适配', '核对图片和视频加载，查看当前网页模块适配状态。', /^(asset-cache|check-ai-runtime|client-compat|compat-|current-client|current-web|notion-(accelerator|ip-probe|smart-network))/],
@@ -46,21 +46,54 @@ function saveChecklist(root, report) {
   try { fs.renameSync(temporary, target); } finally { fs.rmSync(temporary, { force: true }); }
 }
 
+const diagnostics = [
+  ['startup', '原型进程和工作区窗口'], ['speed', '启动与加载速度'], ['disk', '运行副本文件一致性'], ['environment', 'Windows 环境'],
+  ['web', '当前工作区网页脚本'], ['recording', '原生录音、停止与尾句排空'],
+  ['python', '语音 Python 测试'], ['transcriber', '转写服务 Python 测试'],
+  ['cpu', 'CPU 中英文与 WebM 转写'], ['gpu', 'GPU 转写、双语与尾句'],
+  ['browser', '浏览器收集窗口'], ['electron', 'Electron 收集窗口'], ['ocr', '本机图片 OCR'],
+  ['ai', '真实 AI 对话、工具和摘要'], ['page', 'Notion 测试页、数据库和视图']
+];
+const scripts = {
+  '34706-c23f6c3ac2673b67.js': 'AI 入口 A', '34706-f5cbd3ff456fcca4.js': 'AI 入口 B',
+  '17048-6189e2c8d131bf68.js': '新版录音连接', '91814-6a158cabb5a25d49.js': '录音停止与排空',
+  '17048-69be5ded543ba2a4.js': '录音连接', '17521-4487fca4b7b073b8.js': '音频传输',
+  '51103-64bd938b93b1e7bf.js': '附件', '57590-c5d2b22f95efd06c.js': 'Autofill'
+};
+for (const [asset, name] of Object.entries(scripts)) diagnostics.push([asset, '脚本回放 · ' + name]);
+
+function recordResult(row, state) {
+  if (state.auto === 'failed') row.unresolved = state.detail || '检查失败';
+  if (state.auto === 'passed') {
+    delete row.unresolved;
+    row.passedAt = new Date().toISOString();
+  }
+  Object.assign(row, state);
+}
+
 function beginChecklist(root, plan) {
+  const previous = readChecklist(root);
   const report = { schema: 1, id: randomUUID(), target: plan.after, platform: process.platform,
-    rows: features.map(([id, name, scenario]) => ({ id, name, scenario, auto: 'pending', manual: 'pending' })) };
+    rows: [...features, ...diagnostics].map(([id, name, scenario = '']) => {
+      const prior = previous?.rows.find(row => row.id === id);
+      const row = { id, name, scenario, auto: 'pending', manual: prior?.manual === 'failed' ? 'failed' : 'pending' };
+      if (prior?.passedAt) row.passedAt = prior.passedAt;
+      if (prior?.unresolved || prior?.auto === 'failed') row.unresolved = prior.unresolved || prior.detail || '上次检查失败';
+      return row;
+    }) };
   saveChecklist(root, report);
   return report;
 }
 
 function markChecklist(root, { reportId, featureId, status }, last) {
   const report = readChecklist(root);
-  if (!report || report.id !== reportId || last?.status !== 'applied' || report.target !== last.after) throw Error('请在更新完成后核对当前版本。');
+  if (!report || report.id !== reportId || !['applied', 'checked'].includes(last?.status) || report.target !== last.after) throw Error('请在更新完成后核对当前版本。');
   const row = report.rows.find(item => item.id === featureId && item.scenario);
   if (!row || !['passed', 'failed', 'pending'].includes(status)) throw Error('无法记录这项检查。');
+  if (row.manual === 'failed' && status === 'pending') throw Error('请修复后重新实测，通过后才能解除失败标记。');
   row.manual = status;
   saveChecklist(root, report);
   return report;
 }
 
-module.exports = { testGroups, readChecklist, saveChecklist, beginChecklist, markChecklist };
+module.exports = { scripts, recordResult, testGroups, readChecklist, saveChecklist, beginChecklist, markChecklist };

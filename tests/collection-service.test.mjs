@@ -13,7 +13,8 @@ const { CollectionNotion, renderDocument } = require('../src/collection/notion.c
 const { MacCollectionNotion } = require('../src/compat/macos-collection-notion.cjs');
 const { ProviderRouter } = require('../src/provider.cjs');
 const { transcribeGpuFile } = require('../src/speech/windows-operator/module/src/speech/gpu-file.cjs');
-const parent = path.resolve(import.meta.dirname, '../.notion-switch');
+// Many durable journal writes. Keep disposable test data off the live project volume.
+const parent = fs.realpathSync(require('node:os').tmpdir());
 function fixture(t, extra = {}) {
   fs.mkdirSync(parent, { recursive: true }); const root = fs.mkdtempSync(path.join(parent, 'test-collection-'));
   t.after(async () => { await service.close(); assert.equal(path.dirname(fs.realpathSync(root)), fs.realpathSync(parent)); fs.rmSync(root, { recursive: true, force: true }); });

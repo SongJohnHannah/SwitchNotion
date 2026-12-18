@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import speech from '../src/speech-provider.cjs';
+import { OperatorSessionClient } from '../src/speech/operator-session-client.cjs';
 import audio from '../src/meeting-audio.cjs';
 
 test('a continuous recording preserves both languages when the speaker changes between English and Chinese',
   process.env.NOTION_SWITCH_TEST_GPU === '1' ? { timeout: 120000 } : { skip: 'Explicit local GPU bilingual acceptance test' }, async t => {
-    const root = path.resolve('.notion-switch'), runtime = JSON.parse(fs.readFileSync(path.join(root, 'speech.local.json'))).runtime;
-    const provider = new speech.SpeechProvider({ root, runtime }); provider.retain();
+    const root = path.resolve('.notion-switch');
+    const provider = new OperatorSessionClient({ root }); provider.retain();
     const decode = name => speech.decodeWav(fs.readFileSync(path.resolve('research/speech-fixtures/' + name + '.wav'))).pcm;
     try {
       for (const order of [['en', 'meeting-zh'], ['meeting-zh', 'en']]) await t.test(order.join(' → '), async () => {
@@ -35,5 +36,5 @@ test('a continuous recording preserves both languages when the speaker changes b
             processedSeconds: pcm.length / 64000 }));
         } finally { session.close(); }
       });
-    } finally { provider.close(); }
+    } finally { await provider.close(); }
   });

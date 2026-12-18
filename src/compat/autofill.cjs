@@ -12,6 +12,7 @@ const reviewed = new Map([
   // November 18: named task-output exports; view scope and write guards remain.
   ['050fb2d6878e6fd0b5eff90326a1a713892641170bf98239c1caa205a7d48438', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U', subscriber: 'subscribeToTaskOutput' }],
   // The producer keeps its request, view and queue contracts with two renumbered imports.
+  ['148d64bccf560da11929f69ae7a5355ac71aa86635446d252cd3aca05b8bd80c', { viewFunction: 'S', captureAt: 'let I=i.id,k=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'E', subscriber: 'subscribeToTaskOutput', queueFlag: 'v' }],
   ['0a9f190c82a554baba84ea26112e32ca5d2d1002ac6a5ee26a88e03ecced4890', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U', subscriber: 'subscribeToTaskOutput' }]
 ]);
 const isAutofillAsset = asset => /^57590-[a-f\d]{16}\.js$/.test(asset);
@@ -99,10 +100,11 @@ function adaptAutofill(source, asset, onAdaptation) {
   // scope. Local preflight must reject incomplete/oversized views without any
   // metadata writes; group progress uses the verified local run records.
   const markAt = view.indexOf('if((function(e){let{fillMode:t,resultStores:o,collectionStore:i,propertyIds:a}=e;');
-  const markEnd = view.indexOf('}),A){', markAt);
+  const flag = profile.queueFlag || 'A', condition = '}),' + flag + '){';
+  const markEnd = view.indexOf(condition, markAt);
   if (markAt < 0 || markEnd < markAt || !view.slice(markAt, markEnd).endsWith('.forEach(e=>{' + profile.pendingFunction + '({blockStore:e,propertyIds:c,environment:l})'))
     throw Error('Changed native Autofill view pending-cell mutation');
-  view = view.slice(0, markAt) + 'if(A){' + view.slice(markEnd + '}),A){'.length);
+  view = view.slice(0, markAt) + 'if(' + flag + '){' + view.slice(markEnd + condition.length);
   result = result.slice(0, begin) + view + result.slice(end);
   parse(result, { ecmaVersion: 2024 });
   onAdaptation?.({ moduleId: '414741', kind: 'autofill', mode: 'reviewed' });

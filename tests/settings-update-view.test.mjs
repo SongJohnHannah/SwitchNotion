@@ -70,4 +70,9 @@ test('the checklist displays the running row and separates real-machine marks fr
   assert.match($('update-checklist-progress').textContent, /实机已验收 1\/2 · 1 项失败/);
   assert.equal(table.children[0].children[1].children[0].textContent, '✓ 通过');
   assert.equal(table.children[0].children[2].children[0].textContent, '× 失败');
+  assert.equal($('update-repairs').hidden, false);
+  assert.match($('update-repairs').textContent, /会议录音/);
+  assert.ok(!table.children[0].children[2].children.some(node => node.textContent === '清除'));
+  await table.children[0].children[2].children.find(node => node.textContent === '✓').click();
+  assert.equal($('update-repairs').hidden, true);
 });

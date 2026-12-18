@@ -58,7 +58,7 @@ contextBridge.exposeInMainWorld('notionSwitch', Object.freeze({
   updateStatus: () => request('update.status'),
   updateChecklist: () => request('update.checklist'),
   markUpdateCheck: input => request('update.checklist.mark', input),
-  updateSwitchNotion: () => request('update.client'),
+  updateSwitchNotion: input => request('update.client', input),
   updateNotion: () => request('update.apply'),
   rollbackNotion: () => request('update.rollback'),
   speechStatus: () => request('speech.status'),

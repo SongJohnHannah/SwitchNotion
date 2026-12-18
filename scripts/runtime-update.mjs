@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import platformModule from '../src/platform/index.cjs';
 import macRuntime from '../src/platform/macos-runtime.cjs';
 import macAdapter from '../src/macos-adapter-loader.cjs';
-import { inspectDesktop } from './desktop-compat.mjs';
+import { inspectInstallation, installedElectronVersion } from './desktop-compat.mjs';
 import { prependToEntry, assertSourceUnchanged } from './asar.mjs';
 
 export const project = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -203,7 +203,7 @@ export function updateStatus({ root = stateRoot, platform = createDesktopPlatfor
   try {
     platform.requireCapability('prepareRuntime');
     if (!source) throw Error('未找到完整的官方 Notion 安装。');
-    candidate = inspectDesktop(fs.readFileSync(platform.installationLayout(source).archive), platform.compatibility);
+    candidate = inspectInstallation(platform, platform.installationLayout(source)).build;
   }
   catch (e) { error = e.message; }
   const held = last?.heldHash && last.heldHash === candidate?.hash;
@@ -269,10 +269,10 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     const sameBootstrap = mac && previous?.macBootstrapHash === bootstrap && canReuse() && path.basename(runtimeLayout.appRoot) === 'SwitchNotion.app' &&
       fs.existsSync(path.join(runtimeLayout.resources, 'notion-switch/macos-adapter-loader.cjs')) &&
       createHash('sha256').update(fs.readFileSync(path.join(runtimeLayout.resources, 'notion-switch/macos-adapter-loader.cjs'))).digest('hex') === bootstrap;
-    let original, build, sourceError;
+    let original, build, installed, sourceError;
     try {
       if (!sourceLayout || !platform.findInstallation(source, root)) throw Error('未找到完整的官方 Notion 安装，保留现有原型。');
-      original = fs.readFileSync(originalPath); build = inspectDesktop(original, platform.compatibility);
+      ({ original, build, installed } = inspectInstallation(platform, sourceLayout));
     } catch (error) {
       // An incompatible official update must not prevent fixes to an already
       // working, unchanged Mac bundle. Explicit upgrades still fail closed.
@@ -302,6 +302,7 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     const archive = prependToEntry(original, build.entry, prefix);
     const verifySource = () => {
       assertSourceUnchanged(originalPath, build.hash);
+      if (installedElectronVersion(platform, sourceLayout) !== installed) throw Error('官方 Notion Electron 版本在准备期间发生变化，请重试。');
       if (windows && windowsExecutableState(sourceLayout.executable).fingerprint !== sourceExecutable.fingerprint) throw Error('官方 Notion 可执行文件在准备期间发生变化，请重试。');
     };
     if (reusedExecutable && matchingWindowsBackup(root, previous, validatedPrevious, archive)) {
@@ -318,6 +319,7 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     } : copy;
     stage = 'runtime-staging-' + randomUUID(); const target = local(root, stage);
     const staged = platform.stageInstallation({ source: sourceLayout, container: target, copy: copyInstallation });
+    if (installedElectronVersion(platform, staged) !== installed) throw Error('暂存的 Notion Electron 版本不一致，保留现有原型。');
     if (mac) { fs.mkdirSync(path.join(staged.resources, 'notion-switch'), { recursive: true }); fs.copyFileSync(path.join(sourceProject, 'src/macos-adapter-loader.cjs'), path.join(staged.resources, 'notion-switch/macos-adapter-loader.cjs')); }
     else if (windows && copy === copyTree) {
       const directory = path.join(staged.resources, 'notion-switch');

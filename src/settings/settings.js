@@ -490,7 +490,7 @@ async function checkUpdates() {
 }
 
 let checklistSignature;
-const checklistStatuses = { pending: '— 等待检查', running: '◌ 检查中', passed: '✓ 通过', failed: '× 失败', partial: '— 部分用例跳过', skipped: '— 无已运行用例' };
+const checklistStatuses = { pending: '— 等待检查', running: '◌ 检查中', waiting: '◌ 等待资源', passed: '✓ 通过', failed: '× 失败', partial: '— 部分用例跳过', skipped: '— 无已运行用例' };
 function renderUpdateChecklist({ report, last, active }) {
   const button = $('update-switch-notion');
   button.disabled = active || busy || button.dataset.unavailable === 'true';
@@ -499,7 +499,7 @@ function renderUpdateChecklist({ report, last, active }) {
   const panel = $('update-checklist');
   panel.hidden = !report && !active;
   if (!report && !active) return;
-  const allowMark = !active && last?.status === 'applied' && last.after === report?.target;
+  const allowMark = !active && ['applied', 'checked'].includes(last?.status) && last.after === report?.target;
   const visibleReport = active && last?.after !== report?.target ? null : report;
   const signature = JSON.stringify([visibleReport, allowMark, active, last?.status]);
   if (signature === checklistSignature) return;
@@ -510,26 +510,34 @@ function renderUpdateChecklist({ report, last, active }) {
     summary.textContent = '正在检查可用版本…'; tbody.replaceChildren(); return;
   }
   const { rows, id, target } = visibleReport;
-  const automatic = rows.filter(row => !['pending', 'running'].includes(row.auto)).length;
+  const automatic = rows.filter(row => !['pending', 'running', 'waiting'].includes(row.auto)).length;
   const manual = rows.filter(row => row.scenario);
   const done = manual.filter(row => row.manual !== 'pending').length;
-  const failed = rows.filter(row => row.auto === 'failed' || row.manual === 'failed').length;
+  const problems = rows.filter(row => row.unresolved || row.auto === 'failed' || row.manual === 'failed');
+  const failed = problems.length, repairs = $('update-repairs');
+  repairs.hidden = !failed;
+  repairs.textContent = failed ? '待修复 · ' + problems.map(row => row.name + (row.manual === 'failed' ? '（实机）' : '')).join('、') : '';
+  const count = state => rows.filter(row => row.auto === state).length;
   progress.value = Math.round(100 * automatic / rows.length);
   const platform = visibleReport.platform === 'darwin' ? 'Mac' : 'Windows';
   const running = rows.find(row => row.auto === 'running');
   summary.textContent = `${platform} · ${target.slice(0, 7)} · 自动已处理 ${automatic}/${rows.length} · 实机已验收 ${done}/${manual.length}${failed ? ` · ${failed} 项失败` : ''}${running ? ` · 正在检查${running.name}` : ''}`;
+  summary.textContent += ' · 自动通过 ' + count('passed') + ' · 等待资源 ' + count('waiting') + ' · 跳过或部分通过 ' + (count('skipped') + count('partial'));
   const focused = document.activeElement?.dataset?.checklistKey;
   tbody.replaceChildren(...rows.map(row => {
-    const tr = element('tr'); tr.dataset.state = row.auto;
+    const tr = element('tr'); tr.dataset.state = row.unresolved ? 'failed' : row.auto;
     const name = element('th', '', row.name); name.scope = 'row';
     if (row.scenario) name.append(element('p', 'field-help', row.scenario));
     const auto = element('td');
     auto.append(element('span', 'checklist-status', checklistStatuses[row.auto]));
     if (row.passed || row.failed || row.skipped) auto.append(element('p', 'field-help', `${row.passed || 0} 通过 · ${row.failed || 0} 失败 · ${row.skipped || 0} 跳过`));
+    if (row.auto === 'skipped' && row.passedAt) auto.append(element('p', 'field-help', '上次通过 · ' + new Date(row.passedAt).toLocaleString()));
+    if (row.detail) auto.append(element('p', 'field-help', row.detail));
+    if (row.unresolved && row.auto !== 'failed') auto.append(element('p', 'field-help', '仍待修复 · ' + row.unresolved));
     const manualCell = element('td'); manualCell.dataset.state = row.manual;
     manualCell.append(element('span', 'checklist-status', row.scenario ? row.manual === 'pending' ? '— 待实测' : checklistStatuses[row.manual] : '—'));
     if (row.scenario && allowMark) for (const [value, text] of [['passed', '✓'], ['failed', '×'], ['pending', '清除']]) {
-      if (value === 'pending' && row.manual === 'pending') continue;
+      if (value === 'pending' && row.manual !== 'passed') continue;
       const mark = element('button', 'checklist-mark', text); mark.type = 'button';
       mark.dataset.checklistKey = row.id + ':' + value;
       mark.setAttribute('aria-label', `${row.name} ${value === 'pending' ? '清除验收结果' : checklistStatuses[value]}`);
@@ -556,7 +564,8 @@ async function refreshUpdateChecklist() {
   renderUpdateChecklist(update);
   if (update.last) result('client-updates-result', update.last.message, ['blocked', 'restored'].includes(update.last.status));
   const restarting = update.last?.status === 'applying' && Date.now() - Date.parse(update.last.checkedAt) < 60000;
-  if (update.active || restarting) clientUpdatePoll = setTimeout(() => void refreshUpdateChecklist(), 500);
+  if (update.active || restarting || update.report?.rows.some(row => row.auto === 'waiting'))
+    clientUpdatePoll = setTimeout(() => void refreshUpdateChecklist(), update.active || restarting ? 1000 : 15000);
 }
 
 $('update-switch-notion').addEventListener('click', () => operation($('client-updates-card'), async () => {
@@ -565,7 +574,8 @@ $('update-switch-notion').addEventListener('click', () => operation($('client-up
   result('client-updates-result', '正在检查是否有可用更新，请稍候…');
   let accepted = false;
   try {
-    const pending = api.updateSwitchNotion();
+    const pending = api.updateSwitchNotion({ ai: $('update-test-ai').checked, page: $('update-test-page').checked });
+    $('update-test-ai').checked = $('update-test-page').checked = false;
     if (api.updateChecklist) clientUpdatePoll = setTimeout(() => void refreshUpdateChecklist(), 250);
     const r = await pending;
     accepted = r.ok;

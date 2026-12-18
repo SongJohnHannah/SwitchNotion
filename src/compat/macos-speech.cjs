@@ -5,7 +5,7 @@ const { adaptRecordingClient } = require('../speech/client.cjs');
 const { requestSpeechToken, reviewedSpeechHash } = require('../speech/client-state.cjs');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const isMacSpeechCandidate = source => typeof source === 'string' &&
-  (/[,{]\s*(?:372201|329462)\s*\(/.test(source) || /[,{]\s*(?:328616|697264)\s*\(/.test(source) && source.includes('(211589)'));
+  (/[,{]\s*(?:372201|329462|837559)\s*\(/.test(source) || /[,{]\s*(?:328616|697264)\s*\(/.test(source) && source.includes('(211589)'));
 
 function speechModules(source) {
   if (typeof source !== 'string' || source.length > 2 * 1024 * 1024) throw Error('Unreviewed Mac speech script');

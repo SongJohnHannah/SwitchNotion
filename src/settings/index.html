@@ -134,11 +134,15 @@
           <h2>Switch Notion 程序更新</h2><p id="client-code-version" class="dialog-description">正在读取当前代码版本…</p>
           <p id="client-code-help" class="field-help">点击后检查当前安装可用的更新。更新前请确认页面编辑已同步，并结束录音或 AI 任务。</p>
           <progress id="client-update-progress" max="100" value="0" aria-label="更新进度" hidden></progress>
+          <p class="field-help">每次点击都会自动检测。显存不足时等待重试，失败项保留至复测通过。</p>
+          <label class="check-label"><input type="checkbox" id="update-test-ai"> 本次调用真实 AI 检验合成样例（可能计费）</label>
+          <label class="check-label"><input type="checkbox" id="update-test-page"> 本次在「NotionSwitch 测试」下新建验证子页和数据库</label>
           <div class="form-actions"><button id="update-switch-notion" class="button primary">更新 Switch Notion</button></div>
           <div id="client-updates-result" class="inline-result" role="status" hidden></div>
           <section id="update-checklist" class="update-checklist" aria-labelledby="update-checklist-title" hidden>
             <h3 id="update-checklist-title">功能检查清单</h3>
             <p id="update-checklist-progress" class="field-help" role="status"></p>
+            <p id="update-repairs" role="alert" hidden></p>
             <div class="update-checklist-scroll">
               <table>
                 <thead><tr><th scope="col">功能</th><th scope="col">自动检查</th><th scope="col">实机验收</th></tr></thead>

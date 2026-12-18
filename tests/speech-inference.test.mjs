@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import speech from '../src/speech-provider.cjs';
+import { OperatorSessionClient } from '../src/speech/operator-session-client.cjs';
 test('real offline GPU rejects non-speech, retains genuine spoken outro and decodes browser recordings',
   process.env.NOTION_SWITCH_TEST_GPU === '1' ? { timeout: 120000 } : { skip: 'Explicit local GPU fixture test' }, async () => {
-    const root = path.resolve('.notion-switch'), runtime = JSON.parse(fs.readFileSync(path.join(root, 'speech.local.json'))).runtime;
-    const provider = new speech.SpeechProvider({ root, runtime });
+    const root = path.resolve('.notion-switch');
+    const provider = new OperatorSessionClient({ root });
     try {
       provider.retain(); await provider.probe();
       let seed = 123456; const pcm = Buffer.alloc(3 * 16000 * 4);
@@ -16,5 +16,5 @@ test('real offline GPU rejects non-speech, retains genuine spoken outro and deco
       assert.match(outro.toLowerCase(), /thanks for watching/);
       const text = await provider.transcribeRecording({ audio: fs.readFileSync(path.resolve('research/speech-fixtures/browser-test.webm')) });
       assert.match(text, /tribal chieftain/i);
-    } finally { provider.close(); }
+    } finally { await provider.close(); }
   });

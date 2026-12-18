@@ -20,28 +20,37 @@ function startProject(project, root, checking) {
   });
 }
 export async function applyClientUpdate({ project, root, plan, client = new clientModule.ClientUpdate({ projectDirectory: project, root }),
+  checkOnly = false, local = false, external, validate,
   start = checking => startProject(project, root, checking), runTests = runProjectTests, beforeRestart, parentStillRunning = () => false }) {
-  let changed = false, release;
+  let changed = false, release, report;
   try {
     release = launchLock(root);
-    const report = checklist.beginChecklist(root, plan);
-    await client.apply(plan); changed = true;
+    report = checklist.beginChecklist(root, plan);
+    report.worker = process.pid;
+    checklist.saveChecklist(root, report);
+    if (checkOnly) {
+      if (plan.before !== plan.after || (await client.inspect()).head !== plan.after) throw Error('版本发生变化，请重新检测。');
+    } else { await client.apply(plan); changed = true; }
     client.save('testing', '正在运行更新后的测试…', plan, 60);
     const tests = await runTests({ project, root, onGroup(id, state) {
       const row = report.rows.find(item => item.id === id);
-      Object.assign(row, state);
+      checklist.recordResult(row, state);
       checklist.saveChecklist(root, report);
     } });
-    if (tests.missing) throw Object.assign(Error('更新缺少测试文件，已回退。'), { testsFailed: true });
-    if (!tests.ok) throw Object.assign(Error(tests.timedOut ? '更新后的测试超时，已回退。' : '更新后的测试未通过，已回退。'), { testsFailed: true });
-    const latest = await client.inspect({ clean: true });
-    if (latest.head !== plan.after) throw Error('检查期间源码版本发生变化。');
-    client.save('applying', '测试通过，正在重启并检查…', plan, 85);
-    await beforeRestart?.();
-    release(); release = null;
-    await start(true);
-    client.save('applied', 'Switch Notion 已更新至 ' + plan.after.slice(0, 7) + '，测试通过，新代码已接入。', plan, 100);
-    return true;
+    if (checkOnly) {
+      if (tests.missing || tests.timedOut) throw Error(tests.missing ? '缺少测试文件。' : '自动测试超时。');
+    } else {
+      if (tests.missing) throw Object.assign(Error('更新缺少测试文件，已回退。'), { testsFailed: true });
+      if (!tests.ok) throw Object.assign(Error(tests.timedOut ? '更新后的测试超时，已回退。' : '更新后的测试未通过，已回退。'), { testsFailed: true });
+      const latest = await client.inspect({ clean: true });
+      if (latest.head !== plan.after) throw Error('检查期间源码版本发生变化。');
+      client.save('applying', '测试通过，正在重启并检查…', plan, 85);
+      await beforeRestart?.();
+      release(); release = null;
+      await start(true);
+    }
+    release?.();
+    release = null;
   } catch (error) {
     release?.();
     if (changed) {
@@ -49,9 +58,25 @@ export async function applyClientUpdate({ project, root, plan, client = new clie
       catch { client.save('blocked', '新代码测试或启动未完成，且项目已有其他改动，未覆盖本地代码。请检查项目后重新启动。', plan); return false; }
       if (error.testsFailed) client.save('restored', error.message + '详情见 client-update-tests.log。', plan);
     } else client.save('blocked', error.message, plan);
-    if (!parentStillRunning()) {
+    if (!checkOnly && !parentStillRunning()) {
       try { await start(false); } catch { client.save('blocked', '更新未完成，请重新打开 Switch Notion；本机资料已保留。', plan); }
     }
+    return false;
+  }
+  // Optional services or an unavailable device cannot undo a healthy launch.
+  try {
+    if (validate) {
+      client.save('testing', '正在检查运行副本、网页脚本和本机功能…', plan, 90);
+      await validate({ project, root, report, external });
+    }
+    const failed = report.rows.filter(row => row.unresolved || row.manual === 'failed').length;
+    const waiting = report.rows.filter(row => row.auto === 'waiting').length;
+    const prefix = local ? '本地改动已保留，未更新代码。' : checkOnly ? '代码已是最新。' : '已更新至 ' + plan.after.slice(0, 7) + '。';
+    client.save(checkOnly ? 'checked' : 'applied', prefix + '检测完成，请查看功能清单。' +
+      (failed ? '有待修复项。' : '') + (waiting ? '有待复测项。' : ''), plan, 100);
+    return true;
+  } catch {
+    client.save('blocked', '运行检测中断，已保留当前代码，请重新检测。', plan);
     return false;
   }
 }

@@ -35,7 +35,7 @@ class ClientUpdate {
     if (branch !== 'main') throw Error('当前不在 main 分支，请切回 main 后更新。');
     const head = await this.run(['rev-parse', '--verify', 'HEAD']);
     if (!revision(head)) throw Error('无法识别当前代码版本。');
-    if (clean && await this.run(['status', '--porcelain', '--untracked-files=normal'])) throw Error('项目中有未提交的改动，请先提交或保存到其他位置，再更新；本地改动已保留。');
+    if (clean && await this.run(['status', '--porcelain', '--untracked-files=normal'])) throw Object.assign(Error('项目中有未提交的改动，请先提交或保存到其他位置，再更新；本地改动已保留。'), { code: 'LOCAL_CHANGES', head });
     return { head, remote };
   }
   async status() {

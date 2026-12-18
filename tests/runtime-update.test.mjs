@@ -319,6 +319,62 @@ test('Windows synchronizes Notion 7.46.1 without a session-created listener in i
   assert.equal(updateStatus(f).previousVersion, '7.41.0');
 });
 
+test('Windows detects and stages Notion 7.48.0 using the installed Electron version without devDependencies', t => {
+  const f = fixture(t);
+  build(f.source, '7.46.1', main, { devDependencies: { electron: '45.3.1' } });
+  prepareRuntime(f); acceptRuntime(f);
+  build(f.source, '7.48.0', main, { main: './.webpack/main/index.js', devDependencies: undefined });
+  fs.writeFileSync(path.join(f.source, 'version'), '45.3.1\r\n');
+  const status = updateStatus(f);
+  assert.equal(status.originalVersion, '7.48.0', status.message);
+  assert.equal(status.available, true);
+  const prepared = prepareRuntime(f);
+  assert.equal(prepared.version, '7.48.0', prepared.message);
+  assert.equal(prepared.pendingValidation, true);
+  assert.equal(updateStatus(f).previousVersion, '7.46.1');
+  rollbackRuntime(f);
+  assert.equal(updateStatus(f).prototypeVersion, '7.46.1');
+});
+
+test('Windows keeps the validated runtime when Electron evidence is missing, malformed, unsupported or conflicting', t => {
+  const f = fixture(t);
+  build(f.source, '7.46.1'); prepareRuntime(f); acceptRuntime(f);
+  const marker = path.join(f.root, 'prepared.json'), before = fs.readFileSync(marker);
+  const version = path.join(f.source, 'version');
+  build(f.source, '7.48.0', main, { devDependencies: undefined });
+  for (const value of [undefined, '', '45.invalid', '45.3.1\n46.0.0', '46.0.0']) {
+    if (value !== undefined) fs.writeFileSync(version, value);
+    const status = updateStatus(f);
+    assert.equal(status.compatible, false);
+    assert.match(status.message, value === '46.0.0' ? /Electron 主版本/ : /无法确认.*Electron/);
+    assert.equal(prepareRuntime(f).updateStatus, 'blocked');
+  }
+  fs.writeFileSync(version, '45.3.1');
+  build(f.source, '7.48.0', main, { devDependencies: { electron: '46.0.0' } });
+  assert.equal(prepareRuntime(f).updateStatus, 'blocked');
+  build(f.source, '7.48.0', main, { devDependencies: { electron: '44.9.1' } });
+  assert.match(updateStatus(f).message, /版本信息不一致/);
+  assert.equal(prepareRuntime(f).updateStatus, 'blocked');
+  assert.deepEqual(fs.readFileSync(marker), before);
+});
+
+test('Windows rejects a changed source or staged Electron version before swapping runtimes', t => {
+  const f = fixture(t);
+  build(f.source, '7.46.1'); prepareRuntime(f); acceptRuntime(f);
+  build(f.source, '7.48.0', main, { devDependencies: undefined });
+  for (const changeSource of [false, true]) {
+    fs.writeFileSync(path.join(f.source, 'version'), '45.3.1');
+    const result = prepareRuntime({ ...f, copy(from, to) {
+      fs.cpSync(from, to, { recursive: true });
+      if (from === f.source) fs.writeFileSync(path.join(changeSource ? from : to, 'version'), '46.0.0');
+    } });
+    assert.equal(result.updateStatus, 'blocked');
+    assert.match(result.message, changeSource ? /准备期间发生变化/ : /暂存.*版本不一致/);
+    assert.equal(result.version, '7.46.1');
+    assert.equal(fs.readdirSync(f.root).some(name => name.startsWith('runtime-staging-')), false);
+  }
+});
+
 test('changed hook boundaries, Electron major versions and path traversal are rejected', () => {
   const make = (metadata, code = main) => asar({ 'package.json': JSON.stringify({ name: 'Notion', productName: 'Notion', version: '7.50.0', main: './.webpack/main', devDependencies: { electron: '44.9.1' }, ...metadata }), '.webpack/main/index.js': code });
   const windows = platformModule.createDesktopPlatform({ id: 'win32' }).compatibility;

@@ -1,0 +1,56 @@
+const { createHash } = require('node:crypto');
+const { verifiedClient } = require('../speech/client-state.cjs');
+
+// Only these reviewed workspace builds have the loader and export map below.
+const workspaces = new Map([
+  ['UISpacePermissionGroupToken-e778c6a10e4cd947.js', '6a46482ac14b45725ec1ead5f7d1826125334d19392a2b5ff29bb6e3a4afef29'],
+  ['UISpacePermissionGroupToken-1bf3ad8a22f885cb.js', 'f5e5c7fa430b46daba0a832dff808c29178512bde5fc45777f5b693335099ec1']
+]);
+
+// Serialized as the chunk's runtime callback. Keep require private and only
+// resolve the same lazy actions as the meeting UI. Never call a capture API.
+function installSpeechCheck(nativeRequire) {
+  let pending;
+  async function check() {
+    const { DictationManager: manager } = await nativeRequire(10386).i.load();
+    const audio = nativeRequire(328616), connection = nativeRequire(697264);
+    const encoder = nativeRequire(392719), sender = nativeRequire(216735);
+    if (![manager?.startDictation, manager?.stopDictation, manager?.stopDictationAfterLocalFlush,
+      audio?.createClient, connection?.H1, connection?.Tg, encoder?.Rk, encoder?.c9, sender?.$g]
+      .every(fn => typeof fn === 'function')) return null;
+    const state = globalThis.__notionSwitchSpeechClient;
+    return JSON.stringify({ version: 1, audio: state?.audio, connection: state?.connection,
+      recording: state?.recording, inputMode: state?.inputMode });
+  }
+  globalThis.__notionSwitchVerifySpeech = () => pending ??= check().catch(() => null).finally(() => { pending = undefined; });
+}
+
+function adaptSpeechCheck(source, asset, patched) {
+  const digest = workspaces.get(asset);
+  if (!digest || createHash('sha256').update(source).digest('hex') !== digest || !patched.endsWith('}}]);')) return patched;
+  return patched.slice(0, -3) + ',' + installSpeechCheck.toString() + ']);';
+}
+
+function isWorkspace(contents) {
+  if (contents.isDestroyed()) return false;
+  try {
+    const url = new URL(contents.getURL());
+    return url.origin === 'https://app.notion.com' && !/^\/quick-search(?:\/|$)/i.test(url.pathname);
+  } catch { return false; }
+}
+
+async function checkRenderer(contents, inputMode) {
+  if (!isWorkspace(contents)) return false;
+  let timeout;
+  try {
+    const url = contents.getURL();
+    const result = await Promise.race([
+      contents.executeJavaScript('globalThis.__notionSwitchVerifySpeech?.()'),
+      new Promise(resolve => { timeout = setTimeout(resolve, 10000); })
+    ]);
+    return !contents.isDestroyed() && contents.getURL() === url && verifiedClient(result, inputMode);
+  } catch { return false; }
+  finally { clearTimeout(timeout); }
+}
+
+module.exports = { adaptSpeechCheck, installSpeechCheck, isWorkspace, checkRenderer };

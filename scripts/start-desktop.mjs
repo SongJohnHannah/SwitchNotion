@@ -133,7 +133,9 @@ if (!network.smartDirect && network.autoIp) {
 let child = launch(), runtimeRestored = false;
 const spawned = performance.now();
 const launcherUi = process.env.NOTION_SWITCH_LAUNCHER_UI === '1';
-const validationTimeout = platform.id === 'darwin' || launcherUi ? 45000 : undefined;
+// Cold Windows swaps can spend minutes loading the signed executable on HDD.
+const validationTimeout = platform.id === 'win32' && prepared.pendingValidation ? 480000 :
+  platform.id === 'darwin' || launcherUi ? 45000 : undefined;
 let lastStartupObservation;
 const checkStartup = pid => waitForRuntime({ root: stateRoot, pid, timeoutMs: validationTimeout,
   requireVisibleWindow: launcherUi,

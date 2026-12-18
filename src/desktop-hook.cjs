@@ -101,7 +101,12 @@ const provider = new ProviderRouter({ root });
 const webSources = new WebSources({ root, fetchJson: (url, options) => provider.fetchImpl(url, options),
   deepseekKey: () => { try { const config = provider.config(); return config.mode === 'deepseek' ? provider.key(config) : ''; } catch { return ''; } } });
 const memory = new WorkspaceMemory({ root });
+const timing = require('./launch-timing.cjs').launchTiming(Number(process.env.NOTION_SWITCH_STARTED_MS));
+delete process.env.NOTION_SWITCH_STARTED_MS;
 const { openNotion, findMain } = setupNotionWindows({ app, BrowserWindow, platform, isSettings });
+app.on('browser-window-created', (_event, win) => {
+  win.once('show', () => { if (win === findMain()) timing.shown(); });
+});
 const approveAi = async ({ title, message, detail, signal }) => {
   signal?.throwIfAborted(); await app.whenReady();
   const parent = BrowserWindow.getFocusedWindow() || findMain();
@@ -494,6 +499,10 @@ app.on('web-contents-created', (_event, contents) => {
       origin = url.origin;
       if (url.hostname === 'app.notion.com') workspacePage = !!notionPageId(url.href);
     } catch {}
+    if (workspacePage && origin === 'https://app.notion.com') {
+      timing.loaded();
+      void timing.observe(contents);
+    }
     log({ type: 'page-loaded', origin, ...(workspacePage ? { workspacePage: true } : {}) });
   });
   contents.on('did-finish-load', () => {
@@ -510,9 +519,17 @@ const server = http.createServer(async (req, res) => {
     const windows = BrowserWindow.getAllWindows().map(win => ({
       visible: win.isVisible(), minimized: win.isMinimized(), destroyed: win.isDestroyed(), quickSearch: isQuickSearch(win)
     }));
-    res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), windows, ...state,
+    res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), windows, ...state, launchTiming: timing.metrics,
       activeTurns: state.activeTurns + activePageTranslations + (selectionChat.active ? 1 : 0) + nativeWriter.active + databaseBuild.active + databaseWizard.service.active + calendarWrites.active + autofill.active + (speechBusy ? 1 : 0) + meetingSummaries.active + recordings.active + backgroundAgents.active + (settings.mediaTranscripts?.pending || 0) + (settings.mediaTranscripts?.ocr?.pending || 0) + (settings.mediaTranscripts?.ocr?.preparing ? 1 : 0) + (settings.collection?.service.active || 0), nativeWriter: { active: nativeWriter.active }, databaseWizard: { active: databaseWizard.service.active, available: databaseWizard.service.available }, calendarWrites: { active: calendarWrites.active, available: calendarWrites.available }, databaseBuild: { active: databaseBuild.active, available: databaseBuild.available }, autofill: { active: autofill.active, available: autofill.available }, collection: settings.collection?.status(), meetingSummaries: meetingSummaries.status(), meetingContexts: meetingBridge.contexts.length,
       compatibility, notion: workspace.status(), settings: settings.status(), speech: { ...settings.speech.status(), native: nativeSpeech.status() } }));
+  }
+  else if (req.url === '/speech/check' && req.method === 'POST') {
+    const { isWorkspace, checkRenderer } = require('./compat/speech-check.cjs');
+    const pages = require('electron').webContents.getAllWebContents().filter(isWorkspace)
+      .sort((a, b) => Number(b.isFocused()) - Number(a.isFocused())).slice(0, 3);
+    const mode = settings.speech.inputMode;
+    const verified = nativeSpeech.enabled && (await Promise.all(pages.map(page => checkRenderer(page, mode)))).some(Boolean);
+    res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), ready: verified && mode === settings.speech.inputMode }));
   }
   else if (req.url === '/collection/open' && req.method === 'POST') {
     await settings.collection.open(); res.end(JSON.stringify({ opened: true }));
@@ -552,7 +569,11 @@ const server = http.createServer(async (req, res) => {
     catch { res.writeHead(500).end(JSON.stringify({ error: '无法打开配置窗口，请重新启动 NotionSwitch。' })); }
   }
   else if (req.url === '/notion/open' && req.method === 'POST') {
-    try { const opened = await openNotion(); res.writeHead(opened ? 200 : 503).end(JSON.stringify({ opened })); }
+    try {
+      const opened = await openNotion();
+      if (opened) timing.restored(req.headers['x-notion-switch-started']);
+      res.writeHead(opened ? 200 : 503).end(JSON.stringify({ opened }));
+    }
     catch { res.writeHead(500).end(JSON.stringify({ error: '无法打开 Notion，请稍后重试。' })); }
   }
   else if (req.url === '/quit' && req.method === 'POST') { res.end(JSON.stringify({ quitting: true })); setTimeout(() => app.quit(), 50); }

@@ -51,7 +51,7 @@ test('the actual Windows login helper accepts the explicitly selected state dire
   assert.throws(() => invoke(f.root), error => JSON.parse(error.stdout).ok === false);
 });
 
-test('the actual Mac login helper accepts a project-bound custom state directory and rejects unrelated roots', { skip: process.platform !== 'darwin' || process.arch !== 'arm64' }, t => {
+test('the actual Mac login helper accepts a project-bound custom state directory and rejects unrelated roots', { skip: (process.platform !== 'darwin' || process.arch !== 'arm64') && 'platform:darwin' }, t => {
   const f = fixture(t);
   const invoke = root => JSON.parse(execFileSync(process.execPath, [path.join(project, 'scripts/login-helper.cjs'), 'status', '--root', root], {
     cwd: project, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', NOTION_SWITCH_ROOT: f.root, HOME: f.root }
