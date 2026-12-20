@@ -83,34 +83,74 @@ function windowsBrandingMatches(root, runtimeLayout, files) {
     return false;
   }
 }
-function readAdapterTree(dir, onFile, collect = true) {
-  const files = collect ? new Map() : null;
+function readAdapterTree(dir, entries) {
+  const files = new Map();
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const file = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) throw Error('接管组件目录含链接。');
-    const value = entry.isDirectory() ? readAdapterTree(file, onFile, collect) : fs.readFileSync(file);
-    if (!entry.isDirectory()) onFile?.(file, value);
-    files?.set(entry.name, value);
+    if (entry.isDirectory()) files.set(entry.name, readAdapterTree(file, entries));
+    else if (entries) entries.push({ file, parent: files, name: entry.name });
+    else files.set(entry.name, fs.readFileSync(file));
   }
   return files;
 }
-function readAdapter(sourceProject, collect = false) {
+function adapterSource(sourceProject) {
   const src = path.join(sourceProject, 'src');
   if (fs.lstatSync(src).isSymbolicLink()) throw Error('接管组件目录含链接。');
+  const entries = [];
+  return { files: readAdapterTree(src, entries), entries };
+}
+function readAdapter(sourceProject, collect = false, snapshot = adapterSource(sourceProject)) {
   const hash = createHash('sha256'), assets = createHash('sha256');
-  const files = readAdapterTree(src, (file, bytes) => {
+  for (const entry of snapshot.entries) {
+    const { file } = entry, bytes = entry.bytes ?? fs.readFileSync(file);
+    if (collect) entry.parent.set(entry.name, bytes);
     const name = path.relative(sourceProject, file);
     hash.update(name).update(bytes);
     // Unknown modules participate by default. Local tools do not change
     // the upstream pages and scripts stored in Electron's HTTP cache.
-    if (!/^src\/(?:collection|settings|speech\/windows-operator)\//.test(name.split(path.sep).join('/'))) {
+    const relative = name.split(path.sep).join('/');
+    if (!/^src\/(?:collection|settings|speech\/windows-operator)\//.test(relative) &&
+        !/^src\/(?:agent-runtime|provider|native-page-translation|notion-routing)\.cjs$/.test(relative)) {
       assets.update(name).update(bytes);
     }
-  }, collect);
+  }
   const compatibility = fs.readFileSync(new URL('./desktop-compat.mjs', import.meta.url));
-  return { files, adapterHash: hash.update(compatibility).digest('hex'), assetHash: assets.update(compatibility).digest('hex') };
+  return { files: snapshot.files, adapterHash: hash.update(compatibility).digest('hex'), assetHash: assets.update(compatibility).digest('hex') };
 }
 export function adapterHash(sourceProject) { return readAdapter(sourceProject).adapterHash; }
+
+async function loadEntries(entries) {
+  const queue = entries.values();
+  await Promise.all(Array.from({ length: 16 }, async () => {
+    for (const entry of queue) entry.bytes = await fs.promises.readFile(entry.file);
+  }));
+}
+
+async function readOfflineAdapter(root) {
+  const entries = [];
+  const files = readAdapterTree(local(root, 'runtime-previous/resources/notion-switch'), entries);
+  await loadEntries(entries);
+  for (const { parent, name, bytes } of entries) parent.set(name, bytes);
+  return files;
+}
+
+// Keep the synchronous updater for maintenance commands. On Windows launch,
+// overlap source reads, then hash and stage those bytes in the original order.
+export async function prepareRuntimeForLaunch(options = {}) {
+  const platform = options.platform ?? createDesktopPlatform();
+  if (platform.id !== 'win32') return prepareRuntime(options);
+  platform.requireCapability('prepareRuntime');
+  let snapshot;
+  try {
+    snapshot = adapterSource(options.sourceProject ?? project);
+    await loadEntries(snapshot.entries);
+  } catch {
+    // Use the normal error handling and rollback path if the source changed.
+    return prepareRuntime(options);
+  }
+  return prepareFromSource(options, snapshot);
+}
 
 // Only the offline adapter is writable. Never follow links or overwrite an
 // existing inode (it may have another hard link outside the runtime).
@@ -143,12 +183,12 @@ function matchingWindowsBackup(root, current, backup, archive) {
   } catch { return false; }
 }
 
-function updateWindowsAdapter(root, previous, files, verifySource) {
+function updateWindowsAdapter(root, previous, files, verifySource, offlineFiles) {
   const backup = 'runtime-previous/resources/notion-switch', directory = local(root, backup);
   const marker = local(root, 'runtime-previous.json'), prior = readJson(marker);
   // The two desktops are independent. Reuse only the offline adapter as
   // scratch space, retaining its old bytes until the exchange succeeds.
-  const before = readAdapterTree(directory), moves = [];
+  const before = offlineFiles ?? readAdapterTree(directory), moves = [];
   const rename = (from, to) => { move(root, from, to); moves.push([to, from]); };
   fs.unlinkSync(marker);
   try {
@@ -239,7 +279,8 @@ export function acceptRuntime({ root = stateRoot, platform = createDesktopPlatfo
   const file = local(root, 'prepared.json'), current = readJson(file);
   if (current) { writeJson(file, { ...current, pendingValidation: false }); writeJson(local(root, 'update-status.json'), { status: 'applied', message: '原型已同步，启动检查通过。', checkedAt: new Date().toISOString() }); }
 }
-export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatform(), source, sourceProject = project, force = false, syncOriginal = false, copy = copyTree } = {}) {
+export function prepareRuntime(options = {}) { return prepareFromSource(options); }
+function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(), source, sourceProject = project, force = false, syncOriginal = false, copy = copyTree }, snapshot) {
   // Gate before mkdir, copying or rollback; discovery alone is not Mac support.
   platform.requireCapability('prepareRuntime');
   source ||= sourceDirectory(root, platform);
@@ -263,16 +304,16 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
   }
   let stage, installed = false;
   try {
-    const { adapterHash: adapter, assetHash, files } = readAdapter(sourceProject, platform.id === 'win32'), last = readJson(local(root, 'update-status.json'));
+    const { adapterHash: adapter, assetHash, files } = readAdapter(sourceProject, platform.id === 'win32', snapshot), last = readJson(local(root, 'update-status.json'));
     const explicitSync = syncOriginal || force;
     const mac = platform.id === 'darwin', bootstrap = mac && createHash('sha256').update(fs.readFileSync(path.join(sourceProject, 'src/macos-adapter-loader.cjs'))).digest('hex');
     const sameBootstrap = mac && previous?.macBootstrapHash === bootstrap && canReuse() && path.basename(runtimeLayout.appRoot) === 'SwitchNotion.app' &&
       fs.existsSync(path.join(runtimeLayout.resources, 'notion-switch/macos-adapter-loader.cjs')) &&
       createHash('sha256').update(fs.readFileSync(path.join(runtimeLayout.resources, 'notion-switch/macos-adapter-loader.cjs'))).digest('hex') === bootstrap;
-    let original, build, installed, sourceError;
+    let original, build, electronVersion, sourceError;
     try {
       if (!sourceLayout || !platform.findInstallation(source, root)) throw Error('未找到完整的官方 Notion 安装，保留现有原型。');
-      ({ original, build, installed } = inspectInstallation(platform, sourceLayout));
+      ({ original, build, installed: electronVersion } = inspectInstallation(platform, sourceLayout));
     } catch (error) {
       // An incompatible official update must not prevent fixes to an already
       // working, unchanged Mac bundle. Explicit upgrades still fail closed.
@@ -302,16 +343,19 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     const archive = prependToEntry(original, build.entry, prefix);
     const verifySource = () => {
       assertSourceUnchanged(originalPath, build.hash);
-      if (installedElectronVersion(platform, sourceLayout) !== installed) throw Error('官方 Notion Electron 版本在准备期间发生变化，请重试。');
+      if (installedElectronVersion(platform, sourceLayout) !== electronVersion) throw Error('官方 Notion Electron 版本在准备期间发生变化，请重试。');
       if (windows && windowsExecutableState(sourceLayout.executable).fingerprint !== sourceExecutable.fingerprint) throw Error('官方 Notion 可执行文件在准备期间发生变化，请重试。');
     };
     if (reusedExecutable && matchingWindowsBackup(root, previous, validatedPrevious, archive)) {
-      updateWindowsAdapter(root, previous, files, verifySource);
-      installed = true;
-      const prepared = { ...previous, adapterHash: adapter, assetHash, preparedAt: new Date().toISOString(), pendingValidation: true };
-      writeJson(marker, prepared);
-      writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已更新接管组件，正在验证启动。', checkedAt: new Date().toISOString() });
-      return { ...prepared, updateStatus: 'prepared', sourceArchiveUnchanged: true, executableReused: true, adapterOnly: true };
+      const applyAdapter = offlineFiles => {
+        updateWindowsAdapter(root, previous, files, verifySource, offlineFiles);
+        installed = true;
+        const prepared = { ...previous, adapterHash: adapter, assetHash, preparedAt: new Date().toISOString(), pendingValidation: true };
+        writeJson(marker, prepared);
+        writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已更新接管组件，正在验证启动。', checkedAt: new Date().toISOString() });
+        return { ...prepared, updateStatus: 'prepared', sourceArchiveUnchanged: true, executableReused: true, adapterOnly: true };
+      };
+      return snapshot ? readOfflineAdapter(root).then(applyAdapter).catch(failed) : applyAdapter();
     }
     const copyInstallation = reusedExecutable ? (from, to) => {
       copy(from, to, sourceLayout.executable);
@@ -319,7 +363,7 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     } : copy;
     stage = 'runtime-staging-' + randomUUID(); const target = local(root, stage);
     const staged = platform.stageInstallation({ source: sourceLayout, container: target, copy: copyInstallation });
-    if (installedElectronVersion(platform, staged) !== installed) throw Error('暂存的 Notion Electron 版本不一致，保留现有原型。');
+    if (installedElectronVersion(platform, staged) !== electronVersion) throw Error('暂存的 Notion Electron 版本不一致，保留现有原型。');
     if (mac) { fs.mkdirSync(path.join(staged.resources, 'notion-switch'), { recursive: true }); fs.copyFileSync(path.join(sourceProject, 'src/macos-adapter-loader.cjs'), path.join(staged.resources, 'notion-switch/macos-adapter-loader.cjs')); }
     else if (windows && copy === copyTree) {
       const directory = path.join(staged.resources, 'notion-switch');
@@ -344,7 +388,8 @@ export function prepareRuntime({ root = stateRoot, platform = createDesktopPlatf
     writeJson(marker, prepared);
     writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已同步原版更新，正在验证启动。', checkedAt: new Date().toISOString() });
     return { ...prepared, updateStatus: 'prepared', sourceArchiveUnchanged: true, ...(reusedExecutable ? { executableReused: true } : {}) };
-  } catch (error) {
+  } catch (error) { return failed(error); }
+  function failed(error) {
     if (installed && fs.existsSync(local(root, 'runtime-previous.json'))) rollbackRuntime({ root, platform, reason: '更新失败，已恢复原型。' });
     if (stage) remove(root, stage, platform);
     const message = /(?:sk-|ntn_|secret_)/.test(error.message) ? '更新未完成，保留现有原型。' : error.message;

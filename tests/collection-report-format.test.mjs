@@ -91,6 +91,20 @@ test('a long video whose draft and repair both fail format validation finishes f
   assert.match(report.text, /^## 专业结论\n/);
 });
 
+test('a short article accepts unambiguous formatted template headings without a paid retry', async () => {
+  const document = normalizeDocument({ url: 'https://example.com/post', nodes: [{ kind: 'paragraph', text: '作者只发表了简短观点。' }] });
+  let calls = 0;
+  const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate() {
+    calls++;
+    yield '**专业结论：**\n作者只发表了简短观点。\n  ## 展开细节：\n## 详情 | 证据链与底层原理\n- **背景** 读者补充了背景。';
+  } };
+  const job = { document, options: preferences(), analyses: {} };
+  const report = await new CollectionExtraction({ provider }).run(job, document.nodes);
+  assert.equal(calls, 1);
+  assert.match(report.text, /^## 专业结论\n作者只发表了简短观点。/);
+  assert.match(report.text, /### 详情｜查看依据[\s\S]*读者补充了背景。/);
+});
+
 test('automatic recovery stops after two retries rather than accepting an invalid source citation', async () => {
   const document = normalizeDocument({ url: 'https://example.com/article', nodes: [{ kind: 'paragraph', text: '文章介绍软件操作。' }] });
   let calls = 0;
@@ -99,7 +113,7 @@ test('automatic recovery stops after two retries rather than accepting an invali
     yield '## 费曼解释\n像学会使用工具。\n## 专业结论\n原文介绍软件操作。[S9]';
   } };
   const job = { document, options: preferences(), analyses: {} };
-  await assert.rejects(new CollectionExtraction({ provider }).run(job, document.nodes), /自动修正后仍未通过终稿标题与折叠校验/);
+  await assert.rejects(new CollectionExtraction({ provider }).run(job, document.nodes), /自动修正后仍未通过终稿标题与折叠校验.*首屏含外部来源编号/);
   assert.equal(calls, 3);
   assert.deepEqual(job.extractionWork.parts, []);
 });

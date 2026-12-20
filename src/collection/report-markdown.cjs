@@ -35,7 +35,8 @@ function withoutFences(markdown) {
 }
 
 function cleanTitle(title) {
-  return title.replace(/[ \t]+#+$/, '').replace(/^\d+[.．、)）][ \t]*/u, '').replace(/^\*\*(.+)\*\*$/u, '$1').trim();
+  return title.replace(/[ \t]+#+$/, '').replace(/^\d+[.．、)）][ \t]*/u, '')
+    .replace(/[：:]$/, '').replace(/^\*\*(.+)\*\*$/u, '$1').replace(/[：:]$/, '').trim();
 }
 
 function orderSections(sections, titles) {
@@ -54,10 +55,14 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
   let inDetails = false, current;
   const input = withoutFences(markdown);
   for (const line of input.split('\n')) {
-    const heading = line.match(/^(#+)[ \t]+(.+?)\s*$/);
+    // Only standalone, known template labels can act as bold headings.
+    const bold = line.match(/^ {0,3}\*\*([^*\n]{1,160})\*\*[：:]?\s*$/u);
+    const name = bold && cleanTitle(bold[1]);
+    const heading = line.match(/^ {0,3}(#+)[ \t]+(.+?)\s*$/) ||
+      (name && (expected.includes(name) || name === detailsTitle || expectedDetails.includes(name)) && [line, '##', name]);
     const level = heading?.[1], label = heading ? cleanTitle(heading[2]) : '';
     if (level === '##' && label === detailsTitle) { inDetails = true; current = undefined; continue; }
-    const explicit = level === '###' && `### ${label.replace(/^详情[ \t]*[：:]/u, '详情｜')}`.match(reportDetail)?.[1];
+    const explicit = (level === '##' || level === '###') && `### ${label.replace(/^详情[ \t]*[：:]/u, '详情｜')}`.match(reportDetail)?.[1];
     const namedDetail = (level === '##' || level === '###') && expectedDetails.includes(label);
     const firstDetail = inDetails && !current && level === '###';
     const implicit = namedDetail || firstDetail ? label : '';

@@ -339,7 +339,10 @@ class CollectionExtraction {
       }
       if (unsupportedSpeech(report.text, hasTranscript)) throw Error('DeepSeek 自动修正后仍含无转写依据的口述标注，已保留取证进度。');
       if (!report.valid && teaching) throw Error('制作教学仍缺少必要细节，已保留取证进度。' + report.problems.slice(0, 2).join(' '));
-      if (!report.valid) throw Error('DeepSeek 自动修正后仍未通过终稿标题与折叠校验，已保留取证进度。');
+      if (!report.valid) {
+        const saved = checkpoint.parts.length ? '已保留分段笔记。' : '已保留原始素材。';
+        throw Error('DeepSeek 自动修正后仍未通过终稿标题与折叠校验。' + report.problems.slice(0, 2).join(' ') + saved);
+      }
       const frontLimit = visual ? 550 : 950;
       const agentAt = visual ? -1 : report.front.indexOf('\n## 给 AI 的指令\n');
       const learning = (agentAt < 0 ? report.front : report.front.slice(0, agentAt)).trimEnd();

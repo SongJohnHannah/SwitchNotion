@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { prepareRuntime, acceptRuntime, rollbackRuntime, updateStatus, DesktopSourceError } from '../scripts/runtime-update.mjs';
+import { prepareRuntime, prepareRuntimeForLaunch, adapterHash, acceptRuntime, rollbackRuntime, updateStatus, DesktopSourceError } from '../scripts/runtime-update.mjs';
 import { inspectDesktop } from '../scripts/desktop-compat.mjs';
 import { sha256, readArchive } from '../scripts/asar.mjs';
 import { launchLock } from '../scripts/launch-lock.mjs';
@@ -187,6 +187,37 @@ test('Windows edits reuse two validated desktops and update only changed adapter
   assert.equal(prepareRuntime({ ...f, syncOriginal: true }).updateStatus, 'prepared');
 });
 
+test('Windows launch reads source files concurrently and preserves hashes, edits and rollback', async t => {
+  const { f, src, active, backup, adapter, second } = windowsPair(t);
+  const collection = path.join(src, 'collection');
+  fs.mkdirSync(collection);
+  for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(collection, i + '.cjs'), String(i));
+  const expected = adapterHash(f.sourceProject);
+  const read = fs.promises.readFile;
+  let pending = 0, peak = 0, backupReads = 0;
+  t.mock.method(fs.promises, 'readFile', async (file, ...args) => {
+    if (file.startsWith(backup + path.sep)) backupReads++;
+    peak = Math.max(peak, ++pending);
+    try { return await read(file, ...args); } finally { pending--; }
+  });
+  const result = await prepareRuntimeForLaunch(f);
+  assert.ok(peak > 1 && peak <= 16);
+  assert.ok(backupReads > 0);
+  assert.equal(result.adapterOnly, true);
+  assert.equal(result.adapterHash, expected);
+  assert.equal(result.assetHash, second.assetHash);
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'collection/1.cjs'), 'utf8'), '1');
+  assert.equal(fs.existsSync(path.join(backup, adapter, 'collection')), false);
+  acceptRuntime(f);
+  backupReads = 0;
+  assert.equal((await prepareRuntimeForLaunch(f)).updateStatus, 'current');
+  assert.equal(backupReads, 0);
+  fs.writeFileSync(path.join(collection, '1.cjs'), '2');
+  assert.equal((await prepareRuntimeForLaunch(f)).updateStatus, 'prepared');
+  rollbackRuntime(f);
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'collection/1.cjs'), 'utf8'), '1');
+});
+
 test('an interrupted Windows adapter update rolls back once and accepts a corrected edit', t => {
   const { f, src, second } = windowsPair(t);
   fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// rejected');
@@ -231,22 +262,26 @@ test('a changed Windows backup executable forces an independent full stage', t =
   assert.equal(fs.readFileSync(path.join(backup, 'Notion.exe'), 'utf8'), 'synthetic executable');
 });
 
-test('the Windows adapter snapshot rejects a linked src root before reading or staging it', t => {
+test('the Windows adapter snapshot rejects a linked src root before reading or staging it', async t => {
   const f = fixture(t), src = path.join(f.sourceProject, 'src'), linked = path.join(f.sourceProject, 'linked');
   build(f.source, '7.46.1');
   fs.renameSync(src, linked);
   fs.symlinkSync(linked, src, process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(() => prepareRuntime(f), /链接/);
+  await assert.rejects(prepareRuntimeForLaunch(f), /链接/);
   assert.equal(fs.existsSync(path.join(f.root, 'runtime')), false);
 });
 
-test('local collection edits update the adapter without invalidating upstream web assets', t => {
+test('local collection and backend edits update the adapter without invalidating upstream web assets', t => {
   const f = fixture(t), src = path.join(f.sourceProject, 'src');
   build(f.source, '7.46.1');
   const first = prepareRuntime(f); acceptRuntime(f);
   assert.match(first.assetHash, /^[a-f0-9]{64}$/);
   fs.mkdirSync(path.join(src, 'collection'));
   fs.writeFileSync(path.join(src, 'collection/video.cjs'), '// local collection');
+  for (const name of ['agent-runtime.cjs', 'provider.cjs', 'native-page-translation.cjs']) {
+    fs.writeFileSync(path.join(src, name), '// backend only');
+  }
   const local = prepareRuntime(f); acceptRuntime(f);
   assert.notEqual(local.adapterHash, first.adapterHash);
   assert.equal(local.assetHash, first.assetHash);

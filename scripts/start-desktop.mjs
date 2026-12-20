@@ -4,8 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { prepare, runtime, stateRoot } from './prepare-desktop.mjs';
-import { acceptRuntime, rollbackRuntime, previousRuntime, adapterHash, DesktopSourceError, project } from './runtime-update.mjs';
+import { prepareRuntimeForLaunch, runtime, stateRoot, acceptRuntime, rollbackRuntime, previousRuntime, adapterHash, DesktopSourceError, project } from './runtime-update.mjs';
 import { openRunningWindow, waitForRuntime } from './runtime-health.mjs';
 import { launchLock } from './launch-lock.mjs';
 import platformModule from '../src/platform/index.cjs';
@@ -70,7 +69,8 @@ launchStatus('正在准备运行文件；首次启动或同步更新可能需要
 const prepareStarted = performance.now();
 let prepared;
 try {
-  prepared = prepare(directStart ? process.argv[2] : undefined, {
+  prepared = await prepareRuntimeForLaunch({
+    platform, source: directStart ? process.argv[2] : undefined,
     force: process.env.NOTION_SWITCH_FORCE_UPDATE === '1',
     syncOriginal: process.env.NOTION_SWITCH_SYNC_ORIGINAL === '1'
   });

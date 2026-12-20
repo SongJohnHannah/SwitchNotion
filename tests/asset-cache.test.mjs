@@ -76,6 +76,26 @@ test('invalid web asset or adapter hashes prevent cache reuse', t => {
   }
 });
 
+test('Windows adapter changes refresh service workers while retaining the same desktop HTTP cache', async t => {
+  const f = fixture(t), session = f.session();
+  const run = () => prepareAssetCache({ session, profile: f.profile, revision: assetCacheRevision(f.root),
+    log: event => f.events.push(event), preserveHttpOnAdapterChange: true });
+  f.writePrepared({ ...metadata, assetHash: 'c'.repeat(64) });
+  await run();
+  f.writePrepared({ ...metadata, adapterHash: 'd'.repeat(64), assetHash: 'e'.repeat(64) });
+  await run();
+  await run();
+  assert.deepEqual(f.calls, ['storage', 'http', 'storage']);
+  assert.equal(f.events.at(-2).type, 'prototype-asset-http-retained');
+  f.writePrepared({ ...metadata, sourceHash: 'f'.repeat(64) });
+  await run();
+  assert.deepEqual(f.calls.slice(3), ['storage', 'http']);
+  fs.writeFileSync(path.join(f.profile, 'notion-switch-asset-cache.json'),
+    JSON.stringify({ revision: assetCacheRevision(f.root).slice(0, -1) }));
+  await run();
+  assert.deepEqual(f.calls.slice(5), ['storage', 'http']);
+});
+
 test('persistent partitions keep independent markers and in-memory sessions have no disk cache to clear', async t => {
   const f = fixture(t);
   await f.run(f.session());

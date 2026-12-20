@@ -14,29 +14,35 @@ function assetCacheRevision(root) {
   return [version, sourceHash, assetHash].join(':');
 }
 
-async function prepareAssetCache({ session, profile, revision, log }) {
+async function prepareAssetCache({ session, profile, revision, log, preserveHttpOnAdapterChange = false }) {
   const directory = session.storagePath;
   if (!directory) return true;
   const partition = path.relative(profile, directory);
   if (partition === '..' || partition.startsWith('..' + path.sep) || path.isAbsolute(partition)) return true;
   const marker = path.join(directory, 'notion-switch-asset-cache.json');
   const event = type => log({ type, partition: partition || '.' });
-  if (revision && readJson(marker)?.revision === revision) {
+  const previous = readJson(marker)?.revision;
+  if (revision && previous === revision) {
     event('prototype-asset-cache-retained');
     return true;
   }
 
+  // Adapted scripts are returned with no-store. The underlying HTTP cache
+  // contains upstream responses, but service workers can retain old scripts.
+  const desktop = value => typeof value === 'string' && /^([^:]+:[a-f0-9]{64}):[a-f0-9]{64}$/.exec(value)?.[1];
+  const currentDesktop = desktop(revision);
+  const retainHttp = preserveHttpOnAdapterChange && currentDesktop && currentDesktop === desktop(previous);
   // A failed clear must not leave a matching marker if this launch rolls back.
   try { fs.rmSync(marker, { force: true }); }
   catch { event('prototype-asset-cache-marker-failed'); }
   try {
     await session.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
-    await session.clearCache();
+    if (!retainHttp) await session.clearCache();
   } catch {
     event('prototype-asset-cache-clear-failed');
     return false;
   }
-  event('prototype-asset-cache-cleared');
+  event(retainHttp ? 'prototype-asset-http-retained' : 'prototype-asset-cache-cleared');
   if (revision) {
     const temporary = marker + '.' + randomUUID() + '.tmp';
     try {

@@ -445,7 +445,8 @@ function install(ses) {
   installed.add(ses);
   registerSelectionChatMenu(ses);
   registerThinkingMenuPreload(ses);
-  const cache = startAssetCache({ session: ses, profile: cacheProfile, revision: cacheRevision, log, whenReady: app.whenReady() });
+  const cache = startAssetCache({ session: ses, profile: cacheProfile, revision: cacheRevision, log, whenReady: app.whenReady(),
+    preserveHttpOnAdapterChange: platform.id === 'win32' });
   cacheReady.set(ses, cache.ready);
   const handle = ses.protocol.handle.bind(ses.protocol);
   const workspaceRoute = async (request, normal) => {
