@@ -191,22 +191,29 @@ test('native summary and continuation read the latest page and workspace without
   assert.equal(nativeContext({ spaceId: W1, threadContext: { currentBlockId: 'https://www.notion.so/' + A } }).page_id, null);
 });
 
-test('native chat page reads keep progress out of the insertable answer', async t => {
-  const f = fixture(t), readSteps = [];
+test('native chat keeps batch and read progress out of streamed and saved answers', async t => {
+  const f = fixture(t), readSteps = [], stateFile = path.join(f.root, 'chat.json');
   const markdown = '## 页面总结\n\n> 保留正文里的引用。';
   const provider = { config: () => ({ mode: 'deepseek' }), async* generate({ messages, onToolCalls }) {
     if (messages.at(-1).role === 'tool') { yield markdown; return; }
-    onToolCalls([{ id: 'read-current', type: 'function', function: { name: 'read_page', arguments: JSON.stringify({ page_id: 'current' }) } }]);
+    onToolCalls([
+      { id: 'search', type: 'function', function: { name: 'search_pages', arguments: JSON.stringify({ query: '共同', scope: 'title' }) } },
+      { id: 'read-current', type: 'function', function: { name: 'read_page', arguments: JSON.stringify({ page_id: 'current' }) } }
+    ]);
   } };
-  const agent = new AgentMock({ provider, workspace: f.router, log(event) {
-    if (event.type === 'agent-tool-step' && event.name === 'read_page') readSteps.push(event.state);
+  const agent = new AgentMock({ provider, workspace: f.router, stateFile, log(event) {
+    if (event.type === 'agent-tool-step' && event.name !== 'model_generation') readSteps.push([event.name, event.state]);
   } });
   const input = { threadId: 'page-read-progress', spaceId: W1, threadContext: { currentBlockId: A }, content: [{ type: 'text', text: '总结当前页面' }] };
   agent.create(input);
   await waitFor(agent);
   assert.equal(agent.status().completed, 1);
-  assert.deepEqual(readSteps, ['started', 'completed', 'started', 'completed']);
-  const transcript = await agent.transcript(input).json();
+  assert.deepEqual(readSteps, ['read_page', 'search_pages', 'read_page'].flatMap(name => [[name, 'started'], [name, 'completed']]));
+  const streamed = agent.find(input).frames.flatMap(frame => frame.patches)
+    .filter(p => p.entity?.kind === 'assistant_message').map(p => p.entity.content[0].text);
+  assert.equal(streamed.at(-1), markdown);
+  assert.ok(streamed.every(text => markdown.startsWith(text)), JSON.stringify(streamed));
+  const transcript = await new AgentMock({ stateFile }).transcript(input).json();
   const answer = transcript.patches.find(p => p.entity.kind === 'assistant_message').entity;
   assert.deepEqual(answer.content, [{ type: 'text', text: markdown }]);
 });

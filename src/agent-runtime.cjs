@@ -204,8 +204,8 @@ async function runAgent({ provider, config, messages, workspace, web, memory, ex
     // A complete model response is a plan, not a parallel API request. Dispatch
     // every call sequentially, preserving stop/revision/readback checks.
     if (readOnlyAgent && operations + calls.length > 32) throw Error('本地 Agent 只读协作任务达到操作预算。');
+    // Native chat inserts the entire onText stream. Keep routine progress in onStep.
     onStep({ name: 'model_generation', state: 'planned', round: round + 1, toolCalls: calls.length });
-    if (calls.length > 1) onText(`\n\n> 已准备 ${calls.length} 项操作，将逐项执行并核验。\n\n`);
     messages.push({ role: 'assistant', content: content || '', ...(config.thinking === 'enabled' ? { reasoning_content: reasoning } : {}), tool_calls: calls });
     checkpoint.pending = calls; checkpoint.completed = false; saveCheckpoint();
     let madeProgress = false;
@@ -217,8 +217,6 @@ async function runAgent({ provider, config, messages, workspace, web, memory, ex
       const name = call.function.name;
       if (!tools.some(t => t.function.name === name)) throw Error('本地 Agent 拒绝了未启用的工具。');
       onStep({ name, state: 'started' });
-      // The native chat inserts the streamed answer as page content.
-      if (name !== 'read_page') onText(`\n\n> 正在${labels[name] || '执行已启用工具'}…\n\n`);
       let result, writeRecorded = false, duplicate = false, args, writeIntentStarted = false, repeatedMissing = false;
       try {
         try { args = JSON.parse(call.function.arguments); } catch { throw Error('Notion 工具参数不是有效 JSON，未执行操作。'); }
@@ -247,9 +245,11 @@ async function runAgent({ provider, config, messages, workspace, web, memory, ex
           checkpoint.pending = calls.slice(index + 1); saveCheckpoint();
         }
         signal.throwIfAborted();
-        if (name !== 'read_page') {
+        if (writeTools.has(name)) {
           const verifiedNote = name === 'append_page' || name === 'replace_page_text' ? '页面修改已读回核验' : `${labels[name] || '页面操作'}已读回核验`;
-          const note = duplicate ? '该项此前已完成，本次未重复提交。' : name === 'list_workspaces' ? `已确认 ${result.workspaces.length} 个已配置工作区。` : name === 'search_pages' || name === 'search_databases' ? `本批扫描 ${result.scanned} 项，找到 ${result.results.length} 项${result.has_more ? '，还有后续分页' : ''}。` : writeTools.has(name) ? result.verified === true ? result.url ? `[${verifiedNote}](${result.url})。` : `${verifiedNote}。` : '操作结果尚未核验，请检查页面后继续。' : `已${labels[name] || '读取所需信息'}。`;
+          const note = duplicate ? '该项此前已完成，本次未重复提交。'
+            : result.verified !== true ? '操作结果尚未核验，请检查页面后继续。'
+            : result.url ? `[${verifiedNote}](${result.url})。` : `${verifiedNote}。`;
           onText(`\n\n> ${note}\n\n`);
         }
         onStep({ name, state: 'completed', verified: !duplicate && result.verified, duplicate });

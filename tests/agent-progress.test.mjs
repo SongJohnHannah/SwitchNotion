@@ -11,6 +11,24 @@ const messages = task => [{ role: 'system', content: '' }, { role: 'user', conte
 const defs = names => names.map(name => ({ function: { name } }));
 const state = () => ({ version: 1, receipts: [], pending: [], compactions: 0 });
 
+test('tool progress stays out of the answer available for insertion', async () => {
+  const steps = [];
+  let answer = '', round = 0;
+  const provider = { async* generate({ onToolCalls }) {
+    if (round++ === 0) onToolCalls(['first', 'second'].map(id => call(id, 'read_block_children', { block_id: id })));
+    else yield '页面里有两个标题。';
+  } };
+  const workspace = { open: () => ({ definitions: defs(['read_block_children']), execute: async (_, args) => ({ block_id: args.block_id, results: [] }) }) };
+  await runAgent({ provider, config: { multiAgent: false }, messages: messages('核对页面结构'), workspace,
+    signal: new AbortController().signal, onText: text => { answer += text; }, onStep: step => steps.push(step) });
+  assert.equal(answer, '页面里有两个标题。');
+  assert.deepEqual(steps.map(step => [step.name, step.state]), [
+    ['model_generation', 'planned'],
+    ['read_block_children', 'started'], ['read_block_children', 'completed'],
+    ['read_block_children', 'started'], ['read_block_children', 'completed']
+  ]);
+});
+
 test('repeating an inaccessible read stops without sending a second request', async () => {
   let reads = 0, rounds = 0;
   const provider = { async* generate({ onToolCalls }) { onToolCalls([call('read-' + ++rounds, 'read_page', { page_id: 'missing' })]); } };
