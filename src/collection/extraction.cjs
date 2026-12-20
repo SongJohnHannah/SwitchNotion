@@ -202,8 +202,12 @@ class CollectionExtraction {
         !unsupportedSpeech(job.extraction.text, hasTranscript) && !job.extraction.reports?.some(report => unsupportedSpeech(report.text, hasTranscript))) {
       return sampledVideo ? { ...job.extraction, text: qualifySampledCuts(job.extraction.text) } : job.extraction;
     }
-    const config = this.provider?.config();
-    if (config?.mode !== 'deepseek' || !this.provider.key(config)) throw Error('请先在 Switch Notion 配置 DeepSeek，或在提取窗口选择“仅保存原始素材”。');
+    const baseConfig = this.provider?.config();
+    if (baseConfig?.mode !== 'deepseek' || !this.provider.key(baseConfig)) throw Error('请先在 Switch Notion 配置 DeepSeek，或在提取窗口选择“仅保存原始素材”。');
+    const config = {
+      ...baseConfig, model: 'deepseek-flash', maxTokens: MAX_OUTPUT_TOKENS, allowOutputExpansion: false,
+      ...(hasVideo ? { thinking: 'enabled', reasoningEffort: 'max' } : { thinking: 'disabled' })
+    };
 
     if (job.classification?.fingerprint !== materialFingerprint) {
       job.classification = { fingerprint: materialFingerprint, type, title: type }; save();
@@ -265,7 +269,7 @@ class CollectionExtraction {
       (visual ? '' : '\n逐段核对笔记，保留每个不同的案例、数字、决定和末尾更正。程序会另附分段要点，不输出 [回看] 标记。');
     const generate = async messages => {
       let text = '';
-      for await (const delta of this.provider.generate({ config: { ...config, model: 'deepseek-flash', thinking: 'disabled', maxTokens: MAX_OUTPUT_TOKENS, allowOutputExpansion: false }, messages, signal })) text += delta;
+      for await (const delta of this.provider.generate({ config, messages, signal })) text += delta;
       if (!text.trim()) throw Error('DeepSeek 未返回有效的内容提取结果，请重试。');
       return text.trim();
     };

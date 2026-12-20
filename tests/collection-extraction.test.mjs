@@ -60,10 +60,31 @@ test('summaries put only grounded source excerpts in the final evidence toggle i
   assert.match(exported, /<details>\s*<summary>查看依据<\/summary>[\s\S]*12\.3 秒[\s\S]*<\/details>$/);
 });
 
+test('video understanding sends max reasoning even with only a transcript and global thinking off', async () => {
+  const requests = [];
+  const provider = new ProviderRouter({ root: '', fetchImpl: async (_url, options) => {
+    const { thinking, reasoning_effort } = JSON.parse(options.body);
+    requests.push([thinking.type, reasoning_effort]);
+    const content = '## 专业结论\n先准备字幕。\n## 展开细节\n### 详情｜证据链与底层原理\n- 先准备字幕。';
+    return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+  } });
+  const config = Object.freeze({ mode: 'deepseek', thinking: 'disabled', reasoningEffort: 'low' });
+  provider.config = () => config;
+  provider.key = () => 'fixture-key';
+  const document = normalizeDocument({ url: 'https://example.com/video', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
+  const id = document.nodes[0].id;
+  const job = { document, options: preferences(), resources: { [id]: { asset: { path: '/video.mp4', audio: true } } },
+    analyses: { [id]: { transcript: { text: '先准备字幕。' } } } };
+  await new CollectionExtraction({ provider }).run(job, document.nodes, { signal: new AbortController().signal });
+  assert.deepEqual(requests, [['enabled', 'max']]);
+});
+
 test('extraction uses the supported output budget instead of truncating reports at 8192 tokens', async () => {
   const budgets = [];
   const provider = new ProviderRouter({ root: '', fetchImpl: async (_url, options) => {
     const request = JSON.parse(options.body); budgets.push(request.max_tokens);
+    assert.equal(request.thinking.type, 'disabled');
+    assert.equal(request.reasoning_effort, undefined);
     const complete = request.max_tokens === MAX_OUTPUT_TOKENS;
     const content = complete ? '## 专业结论\n- 完整观点。\n\n## 展开细节\n### 详情｜证据链与底层原理\n- 完整保留最后一步。' : '## 专业结论\n- 未完成';
     return new Response('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: complete ? 'stop' : 'length' }] }) + '\n\ndata: [DONE]\n\n');
@@ -271,9 +292,10 @@ test('media continuations carry the original asset and field when their source m
 });
 
 test('both video directions extract the script, and only the visual route searches and links read sources', async () => {
-  const calls = [], searches = [], reads = [];
+  const calls = [], searches = [], reads = [], thinking = [];
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate(input) {
     calls.push(input.messages);
+    if (!input.messages[0].content.includes('公开搜索词')) thinking.push([input.config.thinking, input.config.reasoningEffort]);
     if (input.messages[0].content.includes('公开搜索词')) yield JSON.stringify(['https://should-not-search.example', '/local/path', '字幕遮罩 A / B 16:9 教程'].map(query => ({ feature: '字幕遮罩', query, must_have_terms: ['遮罩'] })));
     else if (input.messages[1].content.includes('## 用我的内容做新视频')) yield '## 原片效果怎么做\n字幕遮罩\n## 展开细节\n### 详情｜技术实现与查证\n参考 [S1] [S2] [S9]';
     else yield '## 专业结论\n跟着做字幕\n## 展开细节\n### 详情｜证据链与底层原理\n- 原始逐字稿';
@@ -322,6 +344,7 @@ test('both video directions extract the script, and only the visual route search
   assert.ok(notion.blocks.some(block => block.bulleted_list_item?.rich_text[0].text.link?.url === url));
 
   const combined = await run('both');
+  assert.deepEqual(thinking, Array(4).fill(['enabled', 'max']));
   assert.deepEqual(searches, ['字幕遮罩 A/B 16:9 教程', '字幕遮罩 A/B 16:9 教程']);
   assert.match(calls[3][1].content, /费曼解释/);
   assert.equal(calls[3].length, 3);
