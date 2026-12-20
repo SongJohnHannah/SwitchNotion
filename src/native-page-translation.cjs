@@ -129,7 +129,7 @@ async function translatePage({ pointer, target, store, provider, signal = new Ab
   const pageId = uuid(pointer?.id);
   if (!pageId || pointer.table !== 'block' || !uuid(pointer.spaceId) || uuid(pointer.spaceId) !== store.spaceId ||
       !uuid(store.userId) || !['简体中文', '繁體中文'].includes(target)) fail('当前页面或账号无效。');
-  const config = { ...provider.config(), thinking: 'disabled', maxTokens: 16384, allowOutputExpansion: false };
+  const config = { ...provider.config(), maxTokens: 16384, allowOutputExpansion: false };
   if (config.mode !== 'deepseek') fail('请先配置 DeepSeek。');
   const before = await snapshot(pageId, store, signal);
   const { parts, translatedBlockMap } = buildPreview(before.blocks);

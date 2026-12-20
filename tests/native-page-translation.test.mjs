@@ -30,7 +30,7 @@ function fixture() {
     return new Map(ids.map(id => [id, blocks.get(id)]));
   } };
   const provider = {
-    status: () => ({ mode: 'deepseek' }), config: () => ({ mode: 'deepseek', thinking: 'enabled' }),
+    status: () => ({ mode: 'deepseek' }), config: () => ({ mode: 'deepseek', thinking: 'enabled', reasoningEffort: 'low' }),
     async *generate(args) {
       calls.push(args);
       const items = JSON.parse(args.messages.at(-1).content);
@@ -59,7 +59,8 @@ test('Chinese page preview preserves rich text and only sends translatable conte
   assert.deepEqual(f.blocks, before);
   assert.equal(f.calls.length, 1);
   const [request] = f.calls;
-  assert.equal(request.config.thinking, 'disabled');
+  assert.equal(request.config.thinking, 'enabled');
+  assert.equal(request.config.reasoningEffort, 'low');
   assert.equal(request.tools, undefined);
   assert.match(request.messages[0].content, /简体中文/);
   assert.deepEqual(Object.values(JSON.parse(request.messages[1].content)).sort(), ['Date', 'Friday', 'Name', 'Overview', 'Photo', 'See', 'details']);

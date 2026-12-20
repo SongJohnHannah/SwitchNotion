@@ -151,15 +151,16 @@ test('compaction never retains a duplicate-result pointer without its original b
   assert.equal(JSON.stringify(input).includes('original complete body'), true);
 });
 
-test('the real summary adapter makes a bounded text-only request with no action tools or private reasoning', async () => {
+test('the summary adapter follows global thinking without forwarding previous reasoning or action tools', async () => {
   const provider = new ProviderRouter({ root: '.', fetchImpl: async (_url, options) => {
     const body = JSON.parse(options.body);
-    assert.equal(body.max_tokens, 8192); assert.equal(body.thinking.type, 'disabled');
+    assert.equal(body.max_tokens, 8192); assert.equal(body.thinking.type, 'enabled');
+    assert.equal(body.reasoning_effort, 'max');
     assert.equal(body.tools, undefined); assert.equal(options.body.includes('private-reasoning-fixture'), false);
     assert.equal(options.body.includes('base64-fixture'), false);
     assert.ok(body.messages[1].content.includes('remaining-task-fixture'));
     return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: '剩余任务摘要。' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
   } }); provider.key = () => 'fixture';
-  const summary = await provider.summarize({ config: { model: 'deepseek-flash', thinking: 'enabled' }, messages: [{ role: 'system', content: 'system' }, { role: 'user', content: [{ type: 'text', text: 'remaining-task-fixture' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,base64-fixture' } }] }, { role: 'assistant', content: '', reasoning_content: 'private-reasoning-fixture' }], signal: new AbortController().signal });
+  const summary = await provider.summarize({ config: { model: 'deepseek-flash', thinking: 'enabled', reasoningEffort: 'max' }, messages: [{ role: 'system', content: 'system' }, { role: 'user', content: [{ type: 'text', text: 'remaining-task-fixture' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,base64-fixture' } }] }, { role: 'assistant', content: '', reasoning_content: 'private-reasoning-fixture' }], signal: new AbortController().signal });
   assert.equal(summary, '剩余任务摘要。');
 });

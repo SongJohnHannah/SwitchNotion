@@ -55,12 +55,12 @@ test('the native menu reads and updates local Settings through IPC without a bro
   const view = providerSections[0].items[0].render({}, {});
   const submenu = () => { cursor = 0; return view.component(view.props).props; };
   const options = () => submenu().sections[0].items;
-  assert.equal(submenu().title, '思考…');
+  assert.equal(submenu().title, '全局思考…');
   await new Promise(setImmediate);
-  assert.equal(submenu().title, '思考 · 关闭');
+  assert.equal(submenu().title, '全局思考 · 关闭');
   assert.deepEqual(Array.from(options(), item => item.render({}).props.title), ['关闭', '快速', '标准', '深入']);
   await options()[3].action();
-  assert.equal(submenu().title, '思考 · 深入');
+  assert.equal(submenu().title, '全局思考 · 深入');
   assert.equal(options()[3].render({}).props.isChecked, true);
   assert.deepEqual((await settings.request('deepseek.thinking')).result, { thinking: true, reasoningEffort: 'max' });
   assert.equal(closed, 1);
@@ -75,7 +75,7 @@ test('the native menu reads and updates local Settings through IPC without a bro
   cleanup(); cleanup = undefined; states = [];
   submenu();
   await new Promise(setImmediate);
-  assert.equal(submenu().title, '思考 · 快速');
+  assert.equal(submenu().title, '全局思考 · 快速');
 });
 
 test('the current conversation and new composer pass thinking controls into the DeepSeek model menu', async () => {

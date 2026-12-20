@@ -44,7 +44,7 @@ function thinkingSections(control, native, choices, request) {
       request(user).then(value => { if (active) setSelected(value); }, () => { if (active) setFailed(true); });
       return () => { active = false; };
     }, [user]);
-    const label = zh ? '思考' : 'Thinking', index = zh ? 1 : 2;
+    const label = zh ? '全局思考' : 'Global thinking', index = zh ? 1 : 2;
     if (!selected) return native.item({ ...menuItemProps, title: label + (failed ? (zh ? ' · 无法读取配置' : ' · Settings unavailable') : '…') });
     const title = label + ' · ' + choices.find(choice => choice[0] === selected)[index];
     const sections = [{ key: 'notion-switch-thinking-options', render: native.section, items: choices.map(([effort, cn, en]) => ({

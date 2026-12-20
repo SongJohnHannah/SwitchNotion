@@ -42,14 +42,14 @@
           <label for="deepseek-key">API Key</label><div class="password-field"><input id="deepseek-key" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 DeepSeek API Key"><button type="button" data-toggle="deepseek-key" class="show-key">显示</button></div><p id="deepseek-key-help" class="field-help">密钥仅保存在本机。</p>
           <label for="deepseek-model">默认模型</label><select id="deepseek-model"></select><p class="field-help">新对话默认使用此模型，也可在 Notion 的模型菜单中切换。</p>
           <p class="field-help">Flash 支持图片理解：在原生 AI 输入框上传图片后提问，可识别截图、文字和图表。Pro 暂不支持图片输入。</p>
-          <label class="check-label"><input id="deepseek-thinking" type="checkbox"> 开启思考模式</label><p class="field-help">与 AI 对话菜单共用，后续对话和页面 AI 编辑均使用此设置。Flash 和 Pro 均可使用。</p>
+          <label class="check-label"><input id="deepseek-thinking" type="checkbox"> 开启 Notion 全局思考模式</label><p class="field-help">适用于 Notion 内的所有 AI 功能，与 AI 对话菜单共用。快捷收集独立运行，视频「内容理解」和「画面分析」始终使用最高档「深入」。</p>
           <label for="deepseek-effort">思考强度</label><select id="deepseek-effort"><option value="low">快速</option><option value="high">标准（推荐）</option><option value="max">深入</option></select>
           <label class="check-label"><input id="multi-agent" type="checkbox" checked> 多 Agent 协同</label><p class="field-help">默认开启。复杂任务可并行搜索、读取和分析，页面修改由主 Agent 统一执行与核验。</p>
           <p class="field-help">长任务自动整理上下文并保存已完成进度，无需手动压缩。</p>
           <div id="provider-result" class="inline-result" role="status" hidden></div>
           <div class="form-actions"><button id="test-deepseek" type="button" class="button secondary">检测连接</button><button type="submit" class="button primary">保存 API Key</button></div>
         </form>
-        <div class="note"><span class="local-dot"></span>模型和开关修改后自动保存，下一轮 AI 对话生效。</div>
+        <div class="note"><span class="local-dot"></span>模型和开关修改后自动保存。思考设置从下一次 Notion AI 任务开始生效。</div>
         <div id="web-sources-form" class="provider-card">
           <h2>联网搜索与网页阅读</h2>
           <label class="check-label"><input id="web-sources-enabled" type="checkbox"> 允许 AI 使用公开网页来源</label>
