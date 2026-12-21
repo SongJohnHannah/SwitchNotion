@@ -283,6 +283,42 @@ test('large recognition appendices stay inside bounded toggles without dropping 
   assert.ok(appendices.every(block => block.toggle.children.length <= 79));
   assert.ok(batches(plan.blocks).every(group => group.reduce((count, block) => count + 1 + (block.toggle?.children?.length || 0), 0) <= 80));
 });
+test('article retry updates only the original placeholder title and the unchanged failure warning once', async () => {
+  for (const edited of [false, true]) {
+    const id = randomUUID(), warning = '内容提取待完成：上次校验失败', placeholder = 'X 帖子 · @example · 123';
+    const doc = normalizeDocument({ title: '文章真实标题', url: 'https://x.com/example/status/123', nodes: [{ kind: 'paragraph', text: '原文' }] });
+    const client = new CollectionNotion(), order = [], updates = [];
+    const job = { id: randomUUID(), page: { id }, document: doc, options: preferences(), layout: 'result-first', resources: {}, analyses: {}, warnings: [warning] };
+    client.connect = async () => ({ session: { async execute(name, args) {
+      if (name === 'read_page_info') return { title: edited ? '手改标题' : placeholder, metadata_revision: 'revision' };
+      if (name === 'update_page_info') {
+        assert.deepEqual(args, { page_id: id, title: doc.title, metadata_revision: 'revision' });
+        updates.push('title'); return { verified: true };
+      }
+      if (name === 'append_blocks') {
+        const rows = structuredClone(args.blocks).map(b => ({ ...b, id: randomUUID(), parent: { page_id: id } }));
+        order.splice(args.after ? order.findIndex(b => b.id === args.after) + 1 : order.length, 0, ...rows);
+        return { verified: true, created_block_ids: rows.map(b => b.id) };
+      }
+      if (name === 'read_block_children') return { results: order };
+      if (name === 'read_block') return { block: order.find(b => b.id === args.block_id), block_revision: 'current' };
+      if (name === 'update_block') {
+        assert.equal(args.block_revision, 'current');
+        assert.match(blockText(args.block), /已补全/);
+        updates.push('warning'); return { verified: true };
+      }
+      assert.fail(name);
+    } } });
+    await client.write(job, doc.nodes, () => {});
+    if (edited) order.at(-1).paragraph.rich_text[0].text.content = '手改说明';
+    Object.assign(job, { warnings: [], previousPlaceholderTitle: placeholder, extraction: { name: '内容理解', text: '## 专业结论\n原文观点' } });
+    await client.write(job, doc.nodes, () => {});
+    await client.write(job, doc.nodes, () => {});
+    assert.deepEqual(updates, edited ? [] : ['title', 'warning']);
+    assert.equal(order.filter(b => blockText(b) === '原文观点').length, 1);
+  }
+});
+
 test('retry fills original media positions, keeps manual edits elsewhere and does not duplicate a page or attachment', async () => {
   const store = new Map(), order = [], calls = []; let pages = 0;
   const session = { execute: async (name, args) => {

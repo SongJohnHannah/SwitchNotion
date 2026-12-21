@@ -61,7 +61,8 @@ class CollectionMedia {
     const duration = clock(output.match(/Duration:\s*([\d:.]+)/)?.[1]);
     if (!duration && !/Video:.*(?:png|mjpeg|webp|gif|av1)/.test(output)) throw Error('无法验证媒体文件时长或格式，未把它当作完整下载。');
     const resolution = output.match(/Video:.*?\b(\d{2,5})x(\d{2,5})\b/);
-    return { duration, audio: /Stream .*Audio:/.test(output), video: /Stream .*Video:/.test(output), ...(resolution ? { width: Number(resolution[1]), height: Number(resolution[2]) } : {}) };
+    const title = output.split(/Duration:/, 1)[0].match(/^[ \t]+title[ \t]*:[ \t]*(.+)$/im)?.[1].trim();
+    return { duration, audio: /Stream .*Audio:/.test(output), video: /Stream .*Video:/.test(output), ...(title ? { title: title.slice(0, 300) } : {}), ...(resolution ? { width: Number(resolution[1]), height: Number(resolution[2]) } : {}) };
   }
   async acquire(node, directory, { signal, progress = () => {} } = {}) {
     if (!mediaKinds.has(node.kind) || !node.url) throw Error('未找到原始媒体地址。');

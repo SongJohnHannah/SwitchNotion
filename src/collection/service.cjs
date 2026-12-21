@@ -4,7 +4,7 @@ const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter, once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
-const { defaults, preferences, destination, extractUrls, selectedNodes, mediaKinds, atomicJson, hash, layoutNodes } = require('./model.cjs');
+const { defaults, preferences, destination, extractUrls, selectedNodes, mediaKinds, atomicJson, hash, layoutNodes, recoverTitle } = require('./model.cjs');
 const { CollectionBinaries } = require('./binaries.cjs');
 const { CollectionBrowser } = require('./browser.cjs');
 const { CollectionMedia } = require('./media.cjs');
@@ -424,6 +424,12 @@ class CollectionService extends EventEmitter {
     };
     await withDestination();
     await this.processMedia(job, selected, withDestination, save, progress, signal);
+    const recovered = recoverTitle(job.document, selected, job.resources, job.analyses);
+    if (recovered) {
+      if (job.page) job.previousPlaceholderTitle = job.document.title;
+      Object.assign(job.document, recovered);
+      save();
+    }
     if (job.options.extraction.mode !== 'off') {
       job.status = 'processing'; save();
       const pending = extractionReadiness(job, selected);

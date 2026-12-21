@@ -10,6 +10,7 @@ const contentDetails = ['资源清单', '课程与案例', '会议决定与待�
 const pyramidDetails = new Set(['实操复刻步骤与避坑清单', '证据链与底层原理', '去口水话精简稿']);
 const visualDetails = ['画面证据与适用范围', '逐镜复刻规格', '制作步骤', '关键效果跟做', '不足与改进', '表达手法', 'AI 参考复现路线', '技术实现与查证', '小样与验收', evidenceTitle];
 const contentOpening = ['专业结论', '费曼解释', '给 AI 的指令'];
+const topicTitle = /^主题\s*(?:[一二三四五六七八九十百零〇两]+|\d+)\s*[：:｜|、.．]\s*\S/u;
 const videoAdaptationTitle = '用我的内容做新视频';
 const visualOpening = ['创作思路', '原片效果怎么做', videoAdaptationTitle, '给 AI 的指令'];
 const listMarker = /^(?:[-*+]\s+|\d+(?:[.)]\s+|、\s*))/u;
@@ -49,7 +50,9 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
   const opening = [], details = [], problems = [];
   const reject = message => { if (!problems.includes(message)) problems.push(message); };
   const expected = visual ? visualOpening : contentOpening;
-  const expectedDetails = visual ? visualDetails : contentDetails;
+  const expectedDetails = visual ? visualDetails : [...contentDetails];
+  const isTopic = label => !visual && label.length <= 150 && topicTitle.test(label) && !/\[S\d+\]/.test(label);
+  const lead = [];
   const required = visual ? '原片效果怎么做' : expected[0];
   const openingProblem = '首屏必须包含非空的「' + required + '」，顺序为「' + expected.join(' → ') + '」，只用二级标题。';
   let inDetails = false, current;
@@ -59,15 +62,21 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
     const bold = line.match(/^ {0,3}\*\*([^*\n]{1,160})\*\*[：:]?\s*$/u);
     const name = bold && cleanTitle(bold[1]);
     const heading = line.match(/^ {0,3}(#+)[ \t]+(.+?)\s*$/) ||
-      (name && (expected.includes(name) || name === detailsTitle || expectedDetails.includes(name)) && [line, '##', name]);
+      (name && (expected.includes(name) || name === detailsTitle || expectedDetails.includes(name) || inDetails && isTopic(name)) && [line, '##', name]);
     const level = heading?.[1], label = heading ? cleanTitle(heading[2]) : '';
     if (level === '##' && label === detailsTitle) { inDetails = true; current = undefined; continue; }
     const explicit = (level === '##' || level === '###') && `### ${label.replace(/^详情[ \t]*[：:]/u, '详情｜')}`.match(reportDetail)?.[1];
-    const namedDetail = (level === '##' || level === '###') && expectedDetails.includes(label);
+    const namedDetail = (level === '##' || level === '###') && (expectedDetails.includes(label) || inDetails && isTopic(label));
     const firstDetail = inDetails && !current && level === '###';
     const implicit = namedDetail || firstDetail ? label : '';
     const title = explicit ? cleanTitle(explicit) : implicit;
-    if (title) { inDetails = true; current = { title, lines: [] }; details.push(current); continue; }
+    if (title) {
+      if (isTopic(title) && !expectedDetails.includes(title)) expectedDetails.splice(expectedDetails.indexOf(verificationTitle), 0, title);
+      inDetails = true;
+      current = { title, lines: isTopic(title) ? lead.splice(0) : [] };
+      details.push(current);
+      continue;
+    }
     if (!inDetails) {
       const title = visual && label === '蒸馏到我的视频' ? videoAdaptationTitle : label;
       if ((level === '##' || level === '###') && expected.includes(title)) {
@@ -78,11 +87,16 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
       continue;
     }
     if (!line.trim()) { if (current) current.lines.push(''); continue; }
-    if (!current) { reject('展开细节中的正文缺少「### 详情｜标题」归属。'); continue; }
+    if (!current) {
+      if (!visual && !heading) lead.push(line.trim());
+      else reject('展开细节中的正文缺少「### 详情｜标题」归属。');
+      continue;
+    }
     const content = line.trim();
     const overview = pyramidDetails.has(current.title) && !current.lines.some(Boolean) && !listMarker.test(content);
     current.lines.push(heading ? `- **${heading[2]}**` : visual ? line : overview ? content : `- ${content.replace(listMarker, '')}`);
   }
+  if (lead.length) reject('展开细节中的正文缺少「### 详情｜标题」归属。');
   const openingSections = orderSections(opening.map(({ title, lines }) => ({ title, body: lines.join('\n') })).filter(({ body }) => body.trim()), expected);
   if (!openingSections.some(section => section.title === required)) reject(openingProblem);
   let front = openingSections.map(({ title, body }) => `## ${title}\n${body}`).join('\n').trim();

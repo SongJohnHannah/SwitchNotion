@@ -51,6 +51,43 @@ function preferences(input = {}, base = defaults) {
   if (!Array.isArray(result.favorites) || result.favorites.length > 30) throw Error('收藏位置最多 30 个。');
   result.favorites = result.favorites.map(destination); result.types = [...new Set(result.types)]; return result;
 }
+// Used both during inspection and on retries of documents saved by earlier clients.
+function recoverTitle(document, nodes = document.nodes, resources = {}, analyses = {}) {
+  const current = (document.title || '').trim();
+  let host = '';
+  try { host = new URL(document.url).hostname; } catch {}
+  const placeholder = text => !text || text === host || /^https?:\/\/|^(?:X 帖子(?: · .*)?|抖音作品 \d+|未命名(?:资料|视频|文章)?|无标题|视频详情|加载中|untitled|video|source|original|视频)(?:\.(?:mp4|mov|webm|mkv))?$/iu.test(text);
+  if (!placeholder(current)) return;
+  const video = nodes.find(n => n.kind === 'video');
+  const h1 = nodes.find(n => n.kind === 'heading' && n.level === 1 && !placeholder(n.text?.trim()));
+  if (h1) return { title: h1.text.trim().slice(0, 300), titleSource: 'heading' };
+  const usable = text => {
+    for (const raw of String(text || '').split(/\r?\n/)) {
+      const line = raw.replace(/(?:https?:\/\/|(?:t\.co|pic\.x\.com)\/)\S+/gi, '')
+        .replace(/^(?:视频时间(?:约)?\s*[\d.、–—~-]+\s*秒|关键帧\s*\d+|\[?\d{1,3}:\d{2}(?::\d{2})?\]?)\s*[：:]?\s*/u, '')
+        .trim().replace(/\s+/g, ' ');
+      if (placeholder(line) || line === document.author || /^@|^\d+\s*分钟阅读$|^读者添加了|^发布你的回复|^查看引用|^…更多$/u.test(line)) continue;
+      const chars = [...line];
+      return chars.length <= 100 ? line : chars.slice(0, 99).join('').trimEnd() + '…';
+    }
+  };
+  const asset = video && resources[video.id]?.asset, analysis = video && analyses[video.id];
+  const metadata = usable(asset?.title);
+  if (metadata) return { title: metadata, titleSource: 'metadata' };
+  const caption = usable(video?.caption);
+  if (caption) return { title: caption, titleSource: 'caption' };
+  const handle = /(^|\.)(x|twitter)\.com$/i.test(host) ? nodes.findIndex(n => /^@\w+$/.test(n.text?.trim())) : -1;
+  for (const node of nodes.slice(handle + 1)) {
+    if (/^读者添加了|^发布你的回复/.test(node.text)) break;
+    if (!['paragraph', 'quote'].includes(node.kind)) continue;
+    const title = usable(node.text);
+    if (title) return { title, titleSource: 'text' };
+  }
+  for (const titleSource of ['ocr', 'transcript', 'vision']) {
+    const title = usable(analysis?.[titleSource]?.text);
+    if (title) return { title, titleSource };
+  }
+}
 function normalizeDocument(value) {
   if (!value || typeof value !== 'object' || !Array.isArray(value.nodes)) throw Error('没有获取到可识别的正文。');
   const sourceUrl = publicUrl(value.url), source = new URL(sourceUrl);
@@ -81,9 +118,12 @@ function normalizeDocument(value) {
     if (n.expectedAudio === true) node.expectedAudio = true;
     return node;
   });
-  return { title, ...(titleSource ? { titleSource } : {}), ...(value.sourceRevision === 'douyin-note-v1' ? { sourceRevision: value.sourceRevision } : {}), url: sourceUrl, author: String(value.author || '').slice(0, 200), nodes,
+  const document = { title, ...(titleSource ? { titleSource } : {}), ...(value.sourceRevision === 'douyin-note-v1' ? { sourceRevision: value.sourceRevision } : {}), url: sourceUrl, author: String(value.author || '').slice(0, 200), nodes,
     warnings: [...new Set([...(Array.isArray(value.warnings) ? value.warnings.map(String) : []), ...(value.nodes.length > 5000 ? ['正文超过 5000 项，尚未完整获取。'] : [])])],
     requiresLogin: value.requiresLogin === true, incomplete: value.incomplete === true || value.nodes.length > 5000 };
+  // Defer text-derived titles until selection, so an unchecked paragraph
+  // cannot be published as the page title.
+  return Object.assign(document, recoverTitle(document, nodes.filter(node => node.kind === 'heading')));
 }
 function selectedNodes(document, options, selectedIds) {
   if (selectedIds !== undefined && (!Array.isArray(selectedIds) || selectedIds.some(id => !document.nodes.some(n => n.id === id)))) throw Error('所选内容已变化，请重新检查预览。');
@@ -118,4 +158,4 @@ function recognitionResult(item, key) {
   if (key === 'vision' && item?.vision?.ocrText && item.vision.text === item.vision.ocrText) return null;
   return item?.[key];
 }
-module.exports = { defaults, kinds, mediaKinds, reportDetail, hash, publicUrl, extractUrls, destination, preferences, normalizeDocument, selectedNodes, atomicJson, layoutNodes, recognitionResult };
+module.exports = { defaults, kinds, mediaKinds, reportDetail, hash, publicUrl, extractUrls, destination, preferences, normalizeDocument, recoverTitle, selectedNodes, atomicJson, layoutNodes, recognitionResult };

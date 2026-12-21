@@ -340,7 +340,18 @@ class CollectionNotion {
   }
   async createPage(job, save, signal) {
     const c = await this.connect(job.options.destination, signal, 'collection:' + job.id);
-    if (job.page) { await c.session.execute('read_page_info', { page_id: job.page.id }); return job.page; }
+    if (job.page) {
+      const info = await c.session.execute('read_page_info', { page_id: job.page.id });
+      if (job.previousPlaceholderTitle) {
+        if (info.title === job.previousPlaceholderTitle) {
+          const result = await c.session.execute('update_page_info', { page_id: job.page.id, metadata_revision: info.metadata_revision, title: job.document.title });
+          if (!result.verified) throw Error('原页面标题更新尚未核验，已保留任务进度。');
+        }
+        delete job.previousPlaceholderTitle;
+        save();
+      }
+      return job.page;
+    }
     const recovered = await this.recoverCreatedPage(c, job, save);
     if (recovered) return recovered;
     let result;
@@ -790,6 +801,25 @@ class CollectionNotion {
       }
       await this.writeToggleChildren(job, groups, done, signal);
       job.savedExtraction = fingerprint; save();
+    }
+    // A retry appends at the original anchor. Resolve only our own unchanged
+    // warning in the integrity notes, never a similarly worded source paragraph.
+    if (job.extraction?.text && job.savedExtraction && !job.extractionWarningResolved) {
+      const original = job.writeGroups?.flat() || [];
+      const at = (job.writeAnchors?.analysis ?? original.length) - 1;
+      const warning = plain(original[at]);
+      if (originalIds[at] && original[at]?.type === 'paragraph' && warning.startsWith('内容提取待完成：') &&
+          original.slice(0, at).some(b => b.type === 'heading_2' && plain(b) === '完整性说明') &&
+          !Object.values(job.sourceSlots).some(slot => slot.ids?.includes(originalIds[at]))) {
+        const current = await c.session.execute('read_block', { block_id: originalIds[at] });
+        if (current.block.parent?.page_id === job.page.id && !current.block.archived && !current.block.in_trash &&
+            current.block.type === 'paragraph' && plain(current.block) === warning) {
+          const result = await c.session.execute('update_block', { block_id: originalIds[at], block_revision: current.block_revision,
+            block: paragraph('内容提取已补全，原文和素材已保留。') });
+          if (!result.verified) throw Error('提取已完成，原提示更新尚未核验。');
+        }
+        job.extractionWarningResolved = true; save();
+      }
     }
     const ids = []; let cursor;
     do { const response = await c.session.execute('read_block_children', { block_id: job.page.id, ...(cursor ? { start_cursor: cursor } : {}) }); ids.push(...response.results.filter(b => !b.in_trash && !b.archived).map(b => b.id)); cursor = response.next_cursor; } while (cursor);

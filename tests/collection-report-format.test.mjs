@@ -5,8 +5,37 @@ const require = createRequire(import.meta.url);
 const { prepareReport } = require('../src/collection/report-markdown.cjs');
 const { CollectionExtraction } = require('../src/collection/extraction.cjs');
 const { normalizeDocument, preferences } = require('../src/collection/model.cjs');
+const { extractionBlocks } = require('../src/collection/notion.cjs');
 const opening = '## 专业结论\n- 原文介绍软件操作。\n## 展开细节\n### 详情｜证据链与底层原理\n- 软件入口待核实。';
 const invalid = opening + '\n### 详情｜补充核验\n- 文档确认了遮罩路径。 [S1]\n- 工具安装方式没有已读正文支持，仍待核实。';
+
+test('an X article uses its own heading, deep content understanding and ordered topic toggles', async () => {
+  const document = normalizeDocument({ url: 'https://x.com/example/status/123', title: 'X 帖子 · @example · 123',
+    nodes: [{ kind: 'paragraph', text: '作者' }, { kind: 'image', url: 'https://example.com/cover.jpg' },
+      { kind: 'heading', level: 1, text: 'AI 10X acceleration in 2027' }, { kind: 'paragraph', text: '先核对时间基准。' }] });
+  assert.equal(document.title, 'AI 10X acceleration in 2027');
+  let calls = 0;
+  const provider = { config: () => ({ mode: 'deepseek', thinking: 'disabled' }), key: () => 'fixture', async *generate({ config }) {
+    calls++;
+    assert.deepEqual([config.thinking, config.reasoningEffort], ['enabled', 'max']);
+    yield '## 专业结论\n变化迅速。\n## 费曼解释\n比较时先选起点。\n## 展开细节\n先看两个主题。\n### 主题一：加速感与时间基准\n先核对时间基准。\n### 详情｜主题二：速度\n再看变化。';
+  } };
+  const report = await new CollectionExtraction({ provider }).run({ document, analyses: {}, options: preferences() }, document.nodes);
+  assert.equal(calls, 1);
+  assert.match(report.name, /内容理解/);
+  assert.match(report.text, /先看两个主题。/);
+  const toggles = extractionBlocks(report).filter(b => b.toggle).map(b => b.toggle);
+  assert.deepEqual(toggles.slice(0, 2).map(t => t.rich_text[0].text.content), ['主题一：加速感与时间基准', '主题二：速度']);
+  assert.match(JSON.stringify(toggles[0].children), /先核对时间基准/);
+  assert.match(JSON.stringify(toggles[1].children), /再看变化/);
+});
+
+test('topic recovery rejects invented citations and unrelated template sections', () => {
+  const options = { visual: false, hasReadableText: true, sourceIds: new Set() };
+  for (const detail of ['导语 [S8]\n### 主题一：时间\n说明', '### 详情｜主题一：时间\n说明 [S8]', '### 主题一：时间 [S8]\n说明', '### 详情｜随便一个栏目\n内容']) {
+    assert.equal(prepareReport('## 专业结论\n结论\n## 展开细节\n' + detail, options).valid, false);
+  }
+});
 
 test('report validation identifies uncited verification items while retaining citation safeguards', () => {
   const options = { visual: false, hasReadableText: true, sourceIds: new Set(['[S1]']) };

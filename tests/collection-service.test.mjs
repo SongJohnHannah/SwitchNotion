@@ -965,6 +965,21 @@ test('an OCR failure leaves the task partial with a visible reason', async t => 
   const job = [...f.service.jobs.values()].find(item => item.status === 'partial');
   assert.ok(job); assert.ok(job.warnings.some(warning => /本地文字识别未完成/.test(warning)));
 });
+test('an untitled video uses its embedded title or available transcript before writing', async t => {
+  const url = 'https://x.com/example/status/123';
+  for (const embedded of ['片中标题', '']) {
+    const document = normalizeDocument({ url, title: 'X 帖子 · @example · 123', nodes: [{ kind: 'video', url }] });
+    const f = fixture(t, { document, media: { transcript: async () => ({ text: '00:03 从图表读懂变化\n后面的内容' }) } });
+    const acquire = f.service.media.acquire;
+    f.service.media.acquire = async (...args) => ({ ...await acquire(...args), title: embedded });
+    const { jobs: [{ id }] } = await f.service.create({ input: url, options: { transcribe: true, vision: false } });
+    await idle(f.service);
+    const job = f.service.jobs.get(id);
+    assert.equal(job.status, 'completed', job.message);
+    assert.equal(job.document.title, embedded || '从图表读懂变化');
+  }
+});
+
 test('a Douyin work retains its share title when the source page exposes only its site name', async t => {
   const f = fixture(t, { document: normalizeDocument({ title: 'www.douyin.com', url: 'https://www.douyin.com/video/123456', nodes: [{ kind: 'video', url: 'https://www.douyin.com/video/123456' }] }) });
   const { jobs: [{ id }] } = await f.service.create({ input: '复制打开抖音，看看【某作者的作品】具体作品标题... [https://v.douyin.com/demo/](https://v.douyin.com/demo/)', preview: true });

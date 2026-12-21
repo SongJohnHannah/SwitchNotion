@@ -56,6 +56,7 @@ test('summaries put only grounded source excerpts in the final evidence toggle i
   const directory = prepareLocalOutput(job, root);
   writeLocalOutput(job);
   const exported = fs.readFileSync(path.join(directory, 'AI提取结果.md'), 'utf8');
+  assert.ok(exported.startsWith('# ' + job.document.title + ' · ' + report.name + '\n'));
   assert.match(exported, /<summary>去口水话精简稿<\/summary>\n\n颜色承担了区分字幕层级的作用。\n\n- \*\*核对颜色\*\*/);
   assert.match(exported, /<details>\s*<summary>查看依据<\/summary>[\s\S]*12\.3 秒[\s\S]*<\/details>$/);
 });
@@ -83,8 +84,8 @@ test('extraction uses the supported output budget instead of truncating reports 
   const budgets = [];
   const provider = new ProviderRouter({ root: '', fetchImpl: async (_url, options) => {
     const request = JSON.parse(options.body); budgets.push(request.max_tokens);
-    assert.equal(request.thinking.type, 'disabled');
-    assert.equal(request.reasoning_effort, undefined);
+    assert.equal(request.thinking.type, 'enabled');
+    assert.equal(request.reasoning_effort, 'max');
     const complete = request.max_tokens === MAX_OUTPUT_TOKENS;
     const content = complete ? '## 专业结论\n- 完整观点。\n\n## 展开细节\n### 详情｜证据链与底层原理\n- 完整保留最后一步。' : '## 专业结论\n- 未完成';
     return new Response('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: complete ? 'stop' : 'length' }] }) + '\n\ndata: [DONE]\n\n');

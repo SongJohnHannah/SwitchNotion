@@ -93,7 +93,7 @@ function writeLocalOutput(job) {
     const { text: summary, note, sources = [] } = report;
     const citations = report.referencesInDetails ? new Map(sources.map(({ id, url }) => [id, url])) : null;
     const links = citations ? [] : sources.map(({ id, title, url }) => `- [${id} ${title.replace(/[\[\]\r\n]/g, ' ')}](<${url}>)`);
-    const header = report.key ? `# ${job.document.title} · ${report.name}\n\n[原文和音视频](原文.md)` : '';
+    const header = `# ${job.document.title} · ${report.name}\n\n[原文和音视频](原文.md)`;
     const markdown = [header, note, foldDetails(summary, citations), links.length ? ['## 制作参考', ...links].join('\n') : ''].filter(Boolean).join('\n\n');
     const file = report.key === 'style' ? '画面与视频制作拆解.md' : report.key === 'content' ? '内容理解.md' : 'AI提取结果.md';
     fs.writeFileSync(path.join(directory, file), markdown, { mode: 0o600 });

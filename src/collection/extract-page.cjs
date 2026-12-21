@@ -195,8 +195,11 @@ function extractPage() {
     xPostTitle = characters.length > 100 ? characters.slice(0, 99).join('').trimEnd() + '…' : line;
     xPostTitle ||= ['X 帖子', xHandle && '@' + xHandle, xStatus].filter(Boolean).join(' · ');
   }
-  const title = xArticleView?.querySelector('[data-testid="twitter-article-title"]')?.innerText?.trim() || xPostTitle ||
-    root.querySelector('h1')?.innerText || document.querySelector('meta[property="og:title"]')?.content || document.querySelector('h1')?.innerText || document.title;
+  const ownHeading = [...root.querySelectorAll('h1,[data-testid="twitter-article-title"]')].find(el =>
+    visible(el) && !el.closest('[data-testid="quoteTweet"]') && (!isX || el.closest('article') === root || xArticle))?.innerText?.trim();
+  const title = xArticleView?.querySelector('[data-testid="twitter-article-title"]')?.innerText?.trim() || ownHeading || xPostTitle ||
+    document.querySelector('meta[property="og:title"]')?.content || document.querySelector('meta[name="twitter:title"]')?.content ||
+    document.querySelector('h1')?.innerText || document.title;
   return { title, ...(douyinTitles ? { douyinTitles } : {}), url: location.href, author: document.querySelector('meta[name="author"]')?.content || xHandle || '',
     nodes, requiresLogin: blocked || verification, incomplete: blocked || preview || errorPage || verification || xArticlePending || xMediaPending, warnings };
 }

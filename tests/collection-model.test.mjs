@@ -2,8 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { extractUrls, preferences, normalizeDocument, selectedNodes } = require('../src/collection/model.cjs');
+const { extractUrls, preferences, normalizeDocument, selectedNodes, recoverTitle } = require('../src/collection/model.cjs');
 const { privateAddress, assertPublicUrl } = require('../src/collection/network.cjs');
+test('title repair uses selected evidence, never reply text or an author handle', () => {
+  const url = 'https://x.com/example/status/123', title = 'X 帖子 · @example · 123';
+  const document = normalizeDocument({ url, title, nodes: ['作者姓名', '@example', '不选这一段', '可见正文 https://t.co/example',
+    '读者添加了他们认为大家可能想知道的背景信息', '读者评论'].map(text => ({ kind: 'paragraph', text })) });
+  assert.equal(document.title, title);
+  const selected = document.nodes.filter((_, i) => i !== 2);
+  assert.equal(recoverTitle(document, selected).title, '可见正文');
+  assert.equal(recoverTitle(document, selected.filter(n => !n.text.startsWith('可见'))), undefined);
+  assert.equal(recoverTitle({ ...document, title: '已有标题' }), undefined);
+});
 test('mixed selection preserves source order and global defaults do not change with a task override', () => {
   const doc = normalizeDocument({ title: '混合原文', url: 'https://example.com/article', nodes: [
     { kind: 'paragraph', text: 'before' }, { kind: 'image', url: '/original.png' }, { kind: 'paragraph', text: 'between' },

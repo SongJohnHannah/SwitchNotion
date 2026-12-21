@@ -206,11 +206,12 @@ class CollectionExtraction {
     if (baseConfig?.mode !== 'deepseek' || !this.provider.key(baseConfig)) throw Error('请先在 Switch Notion 配置 DeepSeek，或在提取窗口选择“仅保存原始素材”。');
     const config = {
       ...baseConfig, model: 'deepseek-flash', maxTokens: MAX_OUTPUT_TOKENS, allowOutputExpansion: false,
-      ...(hasVideo ? { thinking: 'enabled', reasoningEffort: 'max' } : { thinking: 'disabled' })
+      ...(hasVideo || article ? { thinking: 'enabled', reasoningEffort: 'max' } : { thinking: 'disabled' })
     };
 
-    if (job.classification?.fingerprint !== materialFingerprint) {
-      job.classification = { fingerprint: materialFingerprint, type, title: type }; save();
+    const title = both ? type : template.name || type;
+    if (job.classification?.fingerprint !== materialFingerprint || job.classification.title !== title) {
+      job.classification = { fingerprint: materialFingerprint, type, title }; save();
     }
     const videoNodes = nodes.filter(node => node.kind === 'video');
     const frameVerification = videoNodes.length === 1 ? job.analyses[videoNodes[0].id]?.frameVerification : null;
@@ -236,7 +237,10 @@ class CollectionExtraction {
   }
   async runTemplate(template, state, { config, material, sourceRanges, evidenceSources, preference, articleExcerpt, hasReadableText, hasTranscript, sampledVideo, referenceVideo, videoSpecs, videoEvidence, signal, progress, save, visualEvidence, referenceEvidence, neighborEvidence, frameVerification }) {
     const visual = template === templates.style;
-    const scope = template === templates.article ? (articleExcerpt ? '本次正文只覆盖节选。标明精简稿覆盖范围。' : '本次为文章精读，保留段落顺序和写作手法。') : '';
+    const scope = template === templates.article ? [
+      articleExcerpt ? '本次正文只覆盖节选。标明精简稿覆盖范围。' : '本次为文章精读，保留段落顺序和写作手法。',
+      '按内容理解整理文章。用专业结论、费曼解释和适用的给 AI 的指令讲清核心观点、逻辑与迁移方法。多主题文章按原顺序逐个保留论点、依据、例子和限定条件。展开细节下直接写「### 详情｜主题一：具体主题」「### 详情｜主题二：具体主题」等折叠项，不在折叠项外写导语。区分作者正文、读者补充与网站界面。'
+    ].join('\n') : '';
     const windows = productionWindows(visual && referenceVideo ? videoEvidence : []);
     const teaching = windows.size > 0;
     const requirements = visual ? new Map() : learningRequirements(evidenceSources);
@@ -437,7 +441,7 @@ class CollectionExtraction {
     }
     text = formatReportForReading(text, evidenceSources);
     const sources = checkpoint.research?.sources.filter(({ id }) => visual || text.includes(`[${id}]`)) || [];
-    return { fingerprint, type: template.type, name: template.type, text,
+    return { fingerprint, type: template.type, name: template.name || template.type, text,
       ...(sources.length ? { sources: sources.map(({ id, title, url, fetchedAt }) => ({ id, title, url, fetchedAt })), ...(!visual ? { referencesInDetails: true } : {}) } : {}) };
   }
 }

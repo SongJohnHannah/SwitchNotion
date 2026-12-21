@@ -53,6 +53,10 @@ try {
   html = xVideoHtml.replace('从五个步骤精简流程<br><br>正文的下一行', '');
   await page.goto('https://x.com/example/status/123');
   assert.equal((await page.evaluate(extractPage)).title, 'X 帖子 · @example · 123');
+  html = '<article><a href="/example/status/123"><time>today</time></a><div data-testid="tweetText">分享引言</div>' +
+    '<div data-testid="quoteTweet"><h1>引用标题</h1></div><h1>文章原始标题</h1><p>正文</p><h2>章节标题</h2></article>';
+  await page.goto('https://x.com/example/status/123');
+  assert.equal((await page.evaluate(extractPage)).title, '文章原始标题');
   html = `<title>(3) Example on X: “X article title” / X</title>
     <article data-testid="twitterArticleReadView">
       <a href="/example/article/123/media/1"><img width="600" height="240" src="https://pbs.twimg.com/media/cover?format=jpg&name=large"></a>
