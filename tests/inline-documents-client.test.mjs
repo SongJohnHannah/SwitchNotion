@@ -16,7 +16,7 @@ test('local metadata rejects malformed results and ordinary server responses kee
   assert.throws(() => adaptInlineDocuments('"use strict";changed();', assetName), /Unreviewed/);
 });
 
-for (const [name, converter, subscriber] of [[assetName, 917398, 'cK'], ['51103-7883bc21c255152b.js', 296328, 'subscribeToTaskOutput']]) {
+for (const [name, converter, subscriber] of [[assetName, 917398, 'cK'], ['51103-64bd938b93b1e7bf.js', 296328, 'subscribeToTaskOutput']]) {
   const consumer = new URL('../research/.public-assets/' + name, import.meta.url);
   test(`${name} completes local metadata without opening a hosted task and leaves images unchanged`, { skip: !fs.existsSync(consumer) && 'Reviewed attachment frontend sample is not installed' }, async () => {
     const source = fs.readFileSync(consumer, 'utf8'), output = adaptInlineDocuments(source, name);

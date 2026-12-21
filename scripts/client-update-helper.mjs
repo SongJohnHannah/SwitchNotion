@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import clientModule from '../src/client-update.cjs';
 import { runProjectTests } from './client-tests.mjs';
+import { updatePlatform } from './update-platform.mjs';
 import { launchLock } from './launch-lock.mjs';
 import checklist from '../src/update-checklist.cjs';
 
@@ -24,6 +25,7 @@ export async function applyClientUpdate({ project, root, plan, client = new clie
   start = checking => startProject(project, root, checking), runTests = runProjectTests, beforeRestart, parentStillRunning = () => false }) {
   let changed = false, release, report;
   try {
+    updatePlatform();
     release = launchLock(root);
     report = checklist.beginChecklist(root, plan);
     report.worker = process.pid;

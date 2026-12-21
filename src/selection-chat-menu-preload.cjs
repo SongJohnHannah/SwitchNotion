@@ -300,4 +300,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     if (item || pending || chat || !window.getSelection()?.isCollapsed) schedule();
   }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true,
     attributeFilter: ['data-notion-switch-selection-chat-ready'] });
+  const markReady = () => { document.documentElement.dataset.notionSwitchSelectionChatMenu = '1'; };
+  if (document.documentElement) markReady();
+  else document.addEventListener('DOMContentLoaded', markReady, { once: true });
 }

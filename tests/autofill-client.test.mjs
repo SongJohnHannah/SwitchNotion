@@ -47,13 +47,16 @@ test('view capture freezes the originating context and fails closed when the eff
   assert.equal(captureViewSnapshot({ collectionViewStore: () => view }), null);
   assert.equal(captureViewSnapshot({ collectionViewStore: () => { throw Error('unavailable'); } }), null);
 });
-for (const name of [assetName, '57590-b9abd9803aa10809.js']) {
+for (const name of [assetName, '57590-c5d2b22f95efd06c.js']) {
   const sample = new URL('../research/.public-assets/' + name, import.meta.url);
   test(`${name} Autofill producer enqueues locally and receives progress without original task subscriptions`, { skip: !fs.existsSync(sample) && 'Reviewed public frontend sample is not installed' }, async () => {
     const source = fs.readFileSync(sample, 'utf8'), adapted = adaptAutofill(source, name);
     new vm.Script(adapted); assert.throws(() => adaptAutofill(source + '\n', name), /Unreviewed/);
-    const begin = adapted.indexOf('async function b(e)'), end = adapted.indexOf('async function k(e)', begin), f = fixture(), notifications = [];
-    const run = vm.runInNewContext('(' + adapted.slice(begin, end) + ')', { r: f.requireNative, setTimeout, clearTimeout, Date, Symbol, Map });
+    const { parse } = createRequire(import.meta.url)('../src/compat/parser.cjs');
+    const mod = parse(adapted, { ecmaVersion: 2024 }).body.at(-1).expression.arguments[0].elements[1].properties.find(node => node.key.value === 414741);
+    const { start, end } = mod.value.body.body.find(node => node.type === 'FunctionDeclaration' && node.id.name === 'b');
+    const f = fixture(), notifications = [];
+    const run = vm.runInNewContext('(' + adapted.slice(start, end) + ')', { r: f.requireNative, setTimeout, clearTimeout, Date, Symbol, Map });
     const result = await run({ environment: f.environment, spaceId, request: { type: 'blockFill' }, onStatus: value => notifications.push(value) });
     assert.equal(result.success, true); assert.equal(notifications[0].groupId, jobId);
     const symbol = Symbol.for('notion-switch-autofill-pollers-v1');

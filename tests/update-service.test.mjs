@@ -127,7 +127,7 @@ test('an active task blocks the restart after checks, and the manual checklist k
   assert.equal((await f.service.request('update.checklist.mark', { ...mark, reportId: 'old' })).ok, false);
 });
 
-test('an update helper started from the runtime releases that directory for the Windows swap', { skip: process.platform !== 'win32' }, async t => {
+test('an update helper started from the runtime releases that directory for the Windows swap', { skip: process.platform !== 'win32' && 'platform:win32' }, async t => {
   let worker;
   const f = fixture(t, { spawnImpl(exe, args, options) {
     // Keep the worker alive after the ready handshake, as update-helper does

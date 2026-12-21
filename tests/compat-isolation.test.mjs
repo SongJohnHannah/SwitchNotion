@@ -16,7 +16,7 @@ for (const asset of ['95271-87feab854df23797.js', '58104-05a8357fa0359922.js']) 
     });
 }
 
-for (const kind of ['availability', 'models', 'provider', 'attachments', 'autofill', 'recording', undefined]) {
+for (const kind of ['availability', 'models', 'provider', 'attachments', 'autofill', 'selection', 'recording', undefined]) {
   test(`a failed ${kind || 'unknown'} script only invalidates recording when required`, async t => {
     const parent = os.tmpdir(), root = fs.mkdtempSync(path.join(parent, 'notion-ui-isolation-'));
     const fixture = inlineDocumentRoute(root, { allowUpstream: true });

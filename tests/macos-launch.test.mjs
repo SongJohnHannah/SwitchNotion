@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -330,9 +331,14 @@ test('missing Mac Notion offers the official website and cancellation without la
   assert.equal(fs.existsSync(path.join(f.root, 'prepared.json')), false);
 });
 
-const actual = path.resolve('research/mac-desktop/inspect/Notion Installer/Notion.app/Contents/Resources/app.asar');
-test('official Mac 7.40.1 ASAR passes its own reviewed hash and native hook contracts', fs.existsSync(actual) ? {} : { skip: 'Optional private official Mac audit cache unavailable' }, () => {
-  const bytes = fs.readFileSync(actual), platform = createDesktopPlatform({ id: 'darwin', arch: 'arm64' });
-  assert.equal(inspectDesktop(bytes, platform.compatibility).compatibility, 'reviewed');
-  assert.equal(runtimeModule.headerHash(bytes), '60ce8e73a3c935b8bfb0abaf2cf7b723e4a8a9d4defd8d769ec0b6161d618f48');
-});
+test('installed Mac Notion matches its bundle integrity and native hook contracts',
+  { skip: process.platform !== 'darwin' && 'platform:darwin' }, t => {
+    const platform = createDesktopPlatform();
+    const layout = platform.discoverInstallation(process.env.NOTION_SWITCH_TEST_ROOT || path.resolve('.notion-switch/mac-arm64'));
+    if (!layout) return t.skip('Mac Notion is not installed');
+    const bytes = fs.readFileSync(layout.archive);
+    const build = inspectDesktop(bytes, platform.compatibility, layout.appRoot);
+    const info = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path.join(layout.appRoot, 'Contents/Info.plist')]));
+    assert.equal(build.version, info.CFBundleShortVersionString);
+    assert.equal(runtimeModule.headerHash(bytes), info.ElectronAsarIntegrity['Resources/app.asar'].hash);
+  });

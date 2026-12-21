@@ -1,5 +1,7 @@
 import fs from 'node:fs';
-import os from 'node:os';
+import { updatePlatform, speechPaths, browserPaths, gpuTests } from './update-platform.mjs';
+import desktop from '../src/platform/index.cjs';
+import { inspectInstallation } from './desktop-compat.mjs';
 import path from 'node:path';
 import { Script } from 'node:vm';
 import { execFile } from 'node:child_process';
@@ -9,6 +11,7 @@ import assert from 'node:assert/strict';
 import checklist from '../src/update-checklist.cjs';
 import capacity from '../src/speech/gpu-capacity.cjs';
 import compatibility from '../src/compat/response.cjs';
+import { popupAsset, loaderAsset } from '../src/compat/selection-chat.cjs';
 import ocr from '../src/native-ocr.cjs';
 import { checkAiRuntime } from './check-ai-runtime.mjs';
 import { checkModels, checkTestPage } from './update-live.mjs';
@@ -27,7 +30,8 @@ async function command(cwd, executable, args, env = localEnv()) {
 async function status(root, probe = false) {
   const { pid, token, port } = JSON.parse(fs.readFileSync(path.join(root, 'control.json'), 'utf8'));
   assert.ok(Number.isSafeInteger(pid) && pid > 0 && Number.isInteger(port) && port > 0 && port <= 65535 && /^[a-f\d]{64}$/.test(token));
-  const response = await fetch('http://127.0.0.1:' + port + (probe ? '/speech/check' : '/status'), {
+  const route = probe === 'selection' ? '/selection/check' : probe ? '/speech/check' : '/status';
+  const response = await fetch('http://127.0.0.1:' + port + route, {
     method: probe ? 'POST' : 'GET',
     headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(probe ? 15000 : 10000), redirect: 'error'
   });
@@ -38,10 +42,10 @@ async function status(root, probe = false) {
 }
 
 export async function checkGpu(project, root) {
-  if (process.platform !== 'win32' || path.resolve(project, '.notion-switch') !== root) return skip('仅限 Windows 项目语音环境');
+  if (!updatePlatform().win) return skip('仅限 Windows 语音环境');
   if (!['en.wav', 'meeting-zh.wav', 'thanks.wav', 'browser-test.webm'].every(name =>
     fs.existsSync(path.join(project, 'research/speech-fixtures', name)))) return skip('缺少语音样本');
-  if (!fs.existsSync(path.join(root, 'windows-gpu-operator/resources/speech/model/model.bin'))) return skip('未安装本地 CUDA 模型');
+  if (!fs.existsSync(path.join(speechPaths(root).model, 'model.bin'))) return skip('未安装本地 CUDA 模型');
   const data = await capacity.gpuCapacity();
   if (!data) return skip('无法读取 NVIDIA 显存');
   const reason = capacity.gpuWaitReason(data);
@@ -49,12 +53,11 @@ export async function checkGpu(project, root) {
   const state = await status(root);
   if (state.activeTurns || state.speech?.busy || state.speech?.recording || state.speech?.native?.busy ||
       state.speech?.meetingRecording || state.speech?.loaded) return waiting('原型正在使用资源');
-  const files = ['speech-inference', 'speech-tail-inference', 'speech-bilingual-inference'];
   const log = path.join(root, 'client-update-gpu.log');
   let stdout;
   try {
     ({ stdout } = await command(project, process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1',
-      ...files.map(file => 'tests/' + file + '.test.mjs')], { ...localEnv(), NOTION_SWITCH_TEST_GPU: '1' }));
+      ...gpuTests.map(file => 'tests/' + file)], { ...localEnv(), NOTION_SWITCH_TEST_GPU: '1', NOTION_SWITCH_TEST_ROOT: root }));
   } catch (error) {
     fs.writeFileSync(log, error.stdout || 'GPU 检查无法启动', { mode: 0o600 });
     return fail('GPU 推理未通过，见 client-update-gpu.log');
@@ -100,16 +103,24 @@ async function replay(project, asset) {
     localSpeechEnabled: true, audioEndpoint: 'http://127.0.0.1:32123', inputMode: 'microphone'
   });
   assert.ok(result?.changed && result.kinds.length);
-  new Script(await result.response.text());
+  const output = await result.response.text();
+  new Script(output);
+  if (popupAsset.test(asset)) assert.ok(result.kinds.includes('selection') && output.includes('data-notion-switch-selection-chat-host') && output.includes('__notionSwitchCheck'));
+  if (loaderAsset.test(asset)) assert.ok(result.kinds.includes('selection') && output.includes('__notionSwitchWriter'));
+  if (result.kinds.includes('recording')) assert.ok(output.includes('stopDictationAfterLocalFlush') && output.includes('audioEncoderQueue.afterFlush()'));
   return asset;
 }
 
 async function pythonSuite(cwd, python) {
   if (!fs.existsSync(path.join(cwd, 'tests'))) return skip('未安装测试目录');
-  const { stderr } = await command(cwd, python, ['-B', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', 'tests', '-p', '*test*.py']);
+  const { stderr } = await command(cwd, python, ['-B', '-X', 'utf8', '-m', 'unittest', 'discover', '-v', '-s', 'tests', '-p', '*test*.py']);
   const count = Number(stderr.match(/Ran (\d+) tests?/)?.[1]);
   assert.ok(count > 0 && /^OK/m.test(stderr));
-  return /skipped=/.test(stderr) ? { auto: 'partial', detail: count + ' 项，含跳过' } : count + ' 项通过';
+  const skipped = Number(stderr.match(/skipped=(\d+)/)?.[1] || 0);
+  const windowsOnly = process.platform === 'darwin' ? (stderr.match(/ \.\.\. skipped 'Real Windows interpreter regression'$/gm) || []).length : 0;
+  const detail = [(count - skipped) + ' 项通过', windowsOnly && windowsOnly + ' 项仅适用于 Windows',
+    skipped > windowsOnly && (skipped - windowsOnly) + ' 项跳过'].filter(Boolean).join(' · ');
+  return { auto: count === skipped ? 'skipped' : skipped > windowsOnly ? 'partial' : 'passed', detail };
 }
 
 const cpuTest = `import sys
@@ -123,10 +134,28 @@ for file, lang, keys in [('thanks.wav','en',['thanks for watching']), ('meeting-
 
 const recordingRoles = { transportReady: '音频传输', lifecycleReady: '录音生命周期', drainTransportReady: '停止排空' };
 const missingRoles = speech => Object.keys(recordingRoles).filter(key => !speech?.[key]);
+const selectionAsset = asset => popupAsset.test(asset) || loaderAsset.test(asset);
+const speechBlocked = live => live.compatibility.unsupportedAssets.some(asset => !selectionAsset(asset));
+
+export async function probeSelection(read, delay = sleep) {
+  const before = await read();
+  const reasons = { menu: '选区菜单未接入', loader: '新版浮窗加载入口未接入', popup: '新版浮窗或输入框未接入' };
+  const deadline = Date.now() + 30000;
+  for (let attempt = 0; ; attempt++) {
+    const probe = await read('selection').catch(() => null);
+    const live = await read();
+    if (before.pid !== live.pid || (probe && probe.pid !== live.pid)) return fail('检测期间客户端已重启，请复测');
+    const unsupported = live.compatibility.unsupportedAssets.filter(selectionAsset);
+    if (unsupported.length) return fail('浮窗脚本未适配 · ' + unsupported.join('、'));
+    if (probe?.state === 'ready') return '已验证当前页面的选区菜单、新版浮窗组件和输入框，未发送内容';
+    if (attempt >= 6 || Date.now() >= deadline) return fail(reasons[probe?.state] || '未能在工作区页面加载并验证新版浮窗');
+    await delay(2000);
+  }
+}
 
 export async function probeRenderer(read) {
   const before = await read();
-  if (!before.speech?.native?.enabled || before.compatibility.unsupportedAssets.length)
+  if (!before.speech?.native?.enabled || speechBlocked(before))
     return { ...before, rendererVerified: false };
   const probe = await read(true).catch(() => null);
   const live = await read();
@@ -138,7 +167,7 @@ export async function waitForRenderer(read, delay = sleep) {
   let live = await read();
   for (let attempt = 0; attempt < 18; attempt++) {
     const speech = live.speech?.native;
-    if (live.compatibility.unsupportedAssets.length || !speech?.enabled ||
+    if (speechBlocked(live) || !speech?.enabled ||
         (!missingRoles(speech).length && live.rendererVerified !== false) || Date.now() >= deadline) break;
     await delay(5000);
     live = await read();
@@ -160,7 +189,7 @@ export function speedResult(timing) {
 // Check the live renderer last. Recording chunks are loaded lazily after startup.
 export async function validateDesktop({ project, root, report }) {
   const check = runner(root, report);
-  const win = process.platform === 'win32';
+  const { win } = updatePlatform();
   if (!report.rows.some(row => row.id === 'speed')) {
     report.rows.splice(report.rows.findIndex(row => row.id === 'startup') + 1, 0,
       { id: 'speed', name: '启动与加载速度', auto: 'pending', manual: 'pending' });
@@ -177,7 +206,13 @@ export async function validateDesktop({ project, root, report }) {
     return result.ok ? result.identical + ' 个文件一致' : fail('运行副本与源码不同，请重新启动');
   });
   await check('environment', async () => {
-    if (!win) return skip('非 Windows');
+    if (!win) {
+      const platform = desktop.createDesktopPlatform();
+      const installation = platform.discoverInstallation(root);
+      if (!installation) return fail('未找到 Mac 版 Notion 安装');
+      const { build } = inspectInstallation(platform, installation);
+      return 'Mac arm64 · Notion ' + build.version + ' · Electron 与原生接口通过';
+    }
     const { checkWindows } = await import('./check-windows.mjs');
     const result = checkWindows({ root });
     const issues = result.checks.filter(item => item.status !== 'pass');
@@ -188,6 +223,10 @@ export async function validateDesktop({ project, root, report }) {
     if (!report.rows.some(row => row.id === asset)) report.rows.push({ id: asset, name: '脚本回放 · ' + name, auto: 'pending', manual: 'pending' });
     await check(asset, () => replay(project, asset), asset + ' 接入校验失败');
   }
+  const [id, name, scenario] = checklist.selectionCheck;
+  if (!report.rows.some(row => row.id === id)) report.rows.splice(report.rows.findIndex(row => row.id === 'recording'), 0,
+    { id, name, scenario, auto: 'pending', manual: 'pending' });
+  await check(id, () => probeSelection(probe => status(root, probe)), '无法读取客户端的选区浮窗状态');
   await check('web', async () => {
     live = undefined;
     live = await waitForRenderer(() => probeRenderer(probe => status(root, probe)));
@@ -202,7 +241,7 @@ export async function validateDesktop({ project, root, report }) {
     const missing = missingRoles(speech);
     if (missing.length) return fail('尚未就绪 · ' + missing.map(key => recordingRoles[key]).join('、'));
     if (!live.rendererVerified) return fail('未能在同一工作区页面验证录音组件和输入模式');
-    return '同一页面已验证录音生命周期、音频传输和停止排空接口，未采集音频';
+    return '已验证同一页面的录音、停止、尾音编码队列与排空接口，未采集音频';
   });
   await check('speed', async () => {
     let sample = live;
@@ -217,23 +256,30 @@ export async function validateDesktop({ project, root, report }) {
 
 export async function validateUpdate({ project, root, report, external }) {
   const check = runner(root, report);
-  const win = process.platform === 'win32';
-  await check('gpu', () => checkGpu(project, root), 'GPU 实测失败，请检查驱动、语音模型和显存');
-  const python = path.join(root, 'windows-gpu-operator/resources/speech/python/python.exe');
+  const platform = updatePlatform(), { win } = platform;
+  if (win) await check('gpu', () => checkGpu(project, root), 'GPU 实测失败，请检查驱动、语音模型和显存');
+  const { python, model } = speechPaths(root, platform);
   await check('python', () => fs.existsSync(python) ? pythonSuite(project, python) : skip('未安装语音 Python'));
   await check('transcriber', () => pythonSuite(path.join(project, 'integrations/transcriber'), win ? 'python.exe' : 'python3'));
   await check('cpu', async () => {
-    const model = path.resolve(path.dirname(python), '../model');
-    if (!fs.existsSync(model) || !fs.existsSync(path.join(project, 'research/speech-fixtures/thanks.wav'))) return skip('缺少模型或样本');
+    if (!fs.existsSync(python)) return skip('未安装本机语音 Python');
+    if (!fs.existsSync(path.join(model, 'model.bin'))) return skip('缺少本机 CPU 语音模型');
+    const missing = ['thanks.wav', 'meeting-zh.wav', 'browser-test.webm'].filter(file => !fs.existsSync(path.join(project, 'research/speech-fixtures', file)));
+    if (missing.length) return skip('缺少测试音频 ' + missing.join('、'));
     await command(project, python, ['-B', '-X', 'utf8', '-c', cpuTest, model], { ...localEnv(), HF_HUB_OFFLINE: '1' });
     return '三个样本首尾内容通过';
   });
   for (const [id, script] of [['browser', 'check-collection-ui'], ['electron', 'check-collection-electron']]) {
+    if (!win && id === 'electron') continue;
     await check(id, async () => {
       const file = path.join(project, 'scripts', script + '.mjs');
-      if (!fs.existsSync(file) || id === 'electron' && (!win || path.resolve(project, '.notion-switch') !== root)) return skip('当前安装无此测试环境');
-      if (id === 'browser' && !fs.existsSync(process.env.COLLECTION_PLAYWRIGHT_PATH || path.join(os.homedir(), 'media-kit/node_modules/playwright-core/index.mjs'))) return skip('未安装 Playwright');
-      await command(project, process.execPath, [file]);
+      if (!fs.existsSync(file)) return skip('当前安装无此测试环境');
+      if (id === 'browser') {
+        const browser = browserPaths(project, platform);
+        if (!browser.playwright) return skip('未安装 Playwright Core');
+        if (!browser.executablePath) return skip('未安装 Chrome 或 Edge');
+      }
+      await command(project, process.execPath, [file], { ...localEnv(), NOTION_SWITCH_TEST_ROOT: root });
       return '隔离窗口检查通过';
     });
   }

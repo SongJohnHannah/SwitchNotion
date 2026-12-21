@@ -7,7 +7,7 @@ import checklist from '../src/update-checklist.cjs';
 import { UpdateService } from '../src/update-service.cjs';
 import { applyClientUpdate } from '../scripts/client-update-helper.mjs';
 import { waitForRuntime } from '../scripts/runtime-health.mjs';
-import { retryGpu, waitForRenderer, probeRenderer } from '../scripts/update-validation.mjs';
+import { retryGpu, waitForRenderer, probeRenderer, probeSelection } from '../scripts/update-validation.mjs';
 
 test('recording requires positive proof from the same running process even with all three assets', async () => {
   const state = { pid: 123, compatibility: { unsupportedAssets: [] },
@@ -125,4 +125,29 @@ test('runtime diagnostics after a successful update do not cause a Git rollback'
   await applyClientUpdate({ project: root, root, plan, client, start: async () => events.push('start'),
     runTests: async () => ({ ok: true }), validate: async () => { events.push('verify'); throw Error('offline'); } });
   assert.deepEqual(events, ['applied', 'start', 'verify']);
+});
+
+test('selection and speech require independent live proof, including when speech is off', async t => {
+  const { root, plan } = fixture(t);
+  const row = checklist.beginChecklist(root, plan).rows.find(item => item.id === 'selection-popup');
+  assert.ok(row.scenario);
+  const state = { pid: 123, compatibility: { unsupportedAssets: [], adaptedAssets: ['AgentServiceWriterPopup-aaf40fa86d206e3b.js'] },
+    speech: { native: { enabled: false } } };
+  const probe = (result, pid = 123) => probeSelection(async flag => flag === 'selection' ? { state: result, pid } : state, async () => {});
+  for (const value of ['menu', 'loader', 'popup', 'unavailable', true]) assert.equal((await probe(value)).auto, 'failed');
+  assert.equal((await probe('ready', 456)).auto, 'failed');
+  assert.match(await probe('ready'), /输入框/);
+  state.compatibility.unsupportedAssets.push('AgentServiceWriterPopup-0123456789abcdef.js');
+  assert.equal((await probe('ready')).auto, 'failed');
+  state.speech.native.enabled = true;
+  assert.equal((await probeRenderer(async flag => flag ? { pid: 123, ready: true } : state)).rendererVerified, true);
+});
+
+test('update checklist only schedules device diagnostics supported by the running OS', t => {
+  const { root, plan } = fixture(t);
+  const { platform, rows } = checklist.beginChecklist(root, plan);
+  assert.equal(platform, process.platform);
+  for (const id of ['gpu', 'electron']) assert.equal(rows.some(row => row.id === id), platform === 'win32');
+  for (const id of ['cpu', 'browser', 'python', 'selection-popup', 'recording']) assert.ok(rows.some(row => row.id === id));
+  assert.equal(rows.find(row => row.id === 'environment').name, platform === 'win32' ? 'Windows 环境' : 'Mac 环境');
 });

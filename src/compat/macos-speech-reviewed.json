@@ -1,5 +1,5 @@
 {
-  "review": "2026-11-01: preserve call-detection telemetry, capture permissions, session ownership and finite drain deadlines; patch only the reviewed module bodies.",
+  "review": "2026-12-22: 757417 encodes frames locally with d; 392719 still exports the capture indicator. Preserve session ownership and finite drain deadlines.",
   "modules": {
     "328616": {
       "kind": "audio",
@@ -12,6 +12,13 @@
       "additionalHashes": ["c2cd86171ddb9901f65b42bed0680aefe659fa4f62e39c71f9160441fb319ae3", "e631ed315ebca4c07d3253171b0593751f31e06dd150b95cf8a9abe7de9584af", "006f130440490d395f09d2e6ed8d286184b8950661402f36dc655916d8d9deff"]
     },
     "372201": { "kind": "recording", "hash": "0823edf98547597da297adf94ba4c003ffea892639c0a6286f3f00e59ca2e625" },
+    "757417": {
+      "kind": "recording",
+      "hash": "429c8e116bfd29e28e141a9388a3331c63001c0191a49544cc796b0606ee1f26",
+      "encoderHash": "afb21d81ba9c3897cfcf3785df13f91411ac67708169ef26821eaefeed773984",
+      "inlineEncoder": true,
+      "detachedStop": true
+    },
     "837559": {
       "kind": "recording",
       "hash": "c5f4101d77eca958ddac16795068ec92ac46362c0b8e5355810334fa42bcfba8",

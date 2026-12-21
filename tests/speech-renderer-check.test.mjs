@@ -5,12 +5,12 @@ import vm from 'node:vm';
 import { adaptResponse } from '../src/compat/response.cjs';
 import speechHashes from '../src/compat/macos-speech-reviewed.json' with { type: 'json' };
 
-const asset = 'UISpacePermissionGroupToken-e778c6a10e4cd947.js';
-const file = new URL('../research/.public-assets/' + asset, import.meta.url);
 const client = { inputMode: 'meeting', audio: speechHashes.modules['328616'].hash,
   recording: speechHashes.modules['837559'].hash, connection: speechHashes.modules['697264'].hash };
 
-test('a reviewed workspace registers a lazy renderer check only for enabled speech', { skip: !fs.existsSync(file) }, async () => {
+for (const asset of ['UISpacePermissionGroupToken-e778c6a10e4cd947.js', 'UISpacePermissionGroupToken-a583ec672e316ad9.js'])
+test(asset + ' registers a lazy renderer check only for enabled speech', { skip: !fs.existsSync('research/.public-assets/' + asset) }, async () => {
+  const file = new URL('../research/.public-assets/' + asset, import.meta.url);
   const source = fs.readFileSync(file, 'utf8');
   const adapted = async (text, enabled) => {
     const result = await adaptResponse(new Response(text), asset, { localSpeechEnabled: enabled });
@@ -25,10 +25,11 @@ test('a reviewed workspace registers a lazy renderer check only for enabled spee
 
 test('renderer probe loads actions once without recording or issuing a token and checks stop, encoder and transport', async () => {
   const { installSpeechCheck } = await import('../src/compat/speech-check.cjs');
-  const context = { __notionSwitchSpeechClient: client };
+  const context = { __notionSwitchSpeechClient: { ...client } };
   const install = vm.runInNewContext('(' + installSpeechCheck.toString() + ')', context);
   const never = () => assert.fail('no capture, playback, upload or token request');
-  const actions = { startDictation: never, stopDictation: never, stopDictationAfterLocalFlush: never };
+  const actions = { resetAudioBuffers: never, audioEncoderQueue: { afterFlush: never, enqueue: never },
+    sessionOwnership: { getCurrentGeneration: never, isCurrentGeneration: never }, startDictation: never, stopDictation: never, stopDictationAfterLocalFlush: never };
   let loads = 0;
   const modules = {
     10386: { i: { async load() { loads++; return { DictationManager: actions }; } } },
@@ -46,6 +47,17 @@ test('renderer probe loads actions once without recording or issuing a token and
   assert.equal(await check(), null);
   modules[10386].i.load = async () => ({ DictationManager: actions });
   assert.equal(await check(), a);
+  delete modules[392719].Rk;
+  assert.equal(await check(), null);
+  context.__notionSwitchSpeechClient.recording = speechHashes.modules['757417'].hash;
+  actions.localAudioEncoder = never;
+  assert.equal(JSON.parse(await check()).recording, speechHashes.modules['757417'].hash);
+  delete modules[392719].c9;
+  assert.equal(await check(), null);
+  modules[392719].c9 = never;
+  delete actions.audioEncoderQueue.afterFlush;
+  assert.equal(await check(), null);
+  actions.audioEncoderQueue.afterFlush = never;
   delete actions.stopDictationAfterLocalFlush;
   assert.equal(await check(), null);
 });

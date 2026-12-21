@@ -1,17 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import { browserPaths, updatePlatform } from './update-platform.mjs';
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { extractPage } = require('../src/collection/extract-page.cjs');
 const { normalizeDocument, preferences } = require('../src/collection/model.cjs');
-const project = path.resolve(import.meta.dirname, '..'), output = path.join(project, '.notion-switch', 'collection-ui-qa');
-const playwright = process.env.COLLECTION_PLAYWRIGHT_PATH || path.join(os.homedir(), 'media-kit/node_modules/playwright-core/index.mjs');
+const platform = updatePlatform(), project = path.resolve(import.meta.dirname, '..');
+const root = process.env.NOTION_SWITCH_TEST_ROOT || path.join(project, '.notion-switch', platform.win ? '' : 'mac-arm64');
+const output = path.join(root, 'collection-ui-qa');
+const { playwright, executablePath } = browserPaths(project, platform);
+if (!playwright) throw Error('Set COLLECTION_PLAYWRIGHT_PATH to a local Playwright Core installation.');
 const { chromium } = await import(pathToFileURL(playwright).href);
-const executablePath = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(file => file && fs.existsSync(file));
 if (!executablePath) throw Error('Set CHROME_PATH to a local Chrome or Edge executable.');
 fs.mkdirSync(output, { recursive: true });
 const browser = await chromium.launch({ executablePath, headless: true });

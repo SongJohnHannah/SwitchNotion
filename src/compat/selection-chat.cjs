@@ -3,19 +3,14 @@ const { Script } = require('node:vm');
 const start = 'notionSwitchSelectionChat';
 // The named export's minified alias does not affect the default store instance.
 const storeAnchor = /\blet a=new o;(?=\(0,i\(202146\)\.exposeDebugValue\)\("CompletionsStore",a\),i\.d\(t,\{K:\(\)=>[$A-Z_a-z][$\w]*\},\{default:a\}\))/g;
-// The wrapper reads the public prop directly. The minifier's local alias can change.
-const writerVariants = [
-  { signature: /function (w)(\(e\)\{let a,\{completionState:[$\w]+\}=e,)/g, load: 't', react: 'i', jsx: 'd', layout: 'stable', wrapSurface: true, input: 602430 },
-  { signature: /function (k)(\(e\)\{let t,\{completionState:[$\w]+\}=e,)/g, load: 'n', react: 'i', jsx: 'u', layout: 'stable', wrapSurface: false, input: 611983 },
-  { signature: /function (B)(\(e\)\{var t;let\{completionState:[$\w]+\}=e,c=\(0,a\(533992\)\.v3\)\(\),)/g, load: 'a', react: 'n', jsx: 'l', layout: 'legacy', wrapSurface: true, input: 602430 },
-  { signature: /function (P)(\(e\)\{var t;let\{completionState:[$\w]+\}=e,c=\(0,a\(533992\)\.v3\)\(\),)/g, load: 'a', react: 'n', jsx: 'l', layout: 'legacy', wrapSurface: false, input: 611983 }
-];
-const storeAsset = /^(?:68145|UISpacePermissionGroupToken)-[a-f\d]{16}\.js$/;
-const popupAsset = /^(?:AgentServiceWriterPopup|agentWriter)-[a-f\d]{16}\.js$/;
+const writerSignature = /function ([$A-Z_a-z][$\w]*)(\(e\)\{let t,\{completionState:[$\w]+\}=e,)/g;
+const storeAsset = /^UISpacePermissionGroupToken-[a-f\d]{16}\.js$/;
+const popupAsset = /^AgentServiceWriterPopup-[a-f\d]{16}\.js$/;
+const loaderAsset = /^25894-[a-f\d]{16}\.js$/;
 
 // These helpers run in the native client's renderer. The shared DOM marker
 // carries a random handoff ID only. Text and generation stay in isolated IPC.
-function installHandoff(store) {
+function installHandoff(store, load) {
   const root = document.documentElement;
   if (!root || typeof store.setState !== 'function' || typeof store.invalidateLastUpdater !== 'function') return;
   const setState = store.setState.bind(store);
@@ -27,7 +22,7 @@ function installHandoff(store) {
     const token = root.dataset.notionSwitchSelectionChat;
     if (token && state?.type === 'agentCompletionPopup' &&
         (store.state?.type === 'closed' || store.state?.notionSwitchSelectionChat === token)) {
-      state = { ...state, stage: 'initialPrompt', notionSwitchSelectionChat: token,
+      state = { ...state, writerBackend: 'agent_service', stage: 'initialPrompt', notionSwitchSelectionChat: token,
         autoSubmit: undefined, pendingSkill: undefined, prefilledValue: undefined };
     }
     const result = setState(state, ...args);
@@ -42,6 +37,14 @@ function installHandoff(store) {
     if (store.state?.notionSwitchSelectionChat === token) store.setState({ type: 'closed' });
   });
   updateAvailability();
+  // Follow the page's own lazy dependencies. Never open a session or read a selection.
+  globalThis.__notionSwitchVerifySelectionChat = async () => {
+    if (root.dataset.notionSwitchSelectionChatMenu !== '1' || store.setState !== setStateWithHandoff) return 'menu';
+    const popup = await load(712155).aiDependency.load();
+    if (!popup?.__notionSwitchWriter?.load) return 'loader';
+    const writer = await popup.__notionSwitchWriter.load();
+    return writer?.AgentServiceWriterPopup?.__notionSwitchCheck?.() === true ? 'ready' : 'popup';
+  };
 }
 
 function decorateReplyControl(root, mode) {
@@ -114,7 +117,7 @@ async function insertReplyText({ load, environment, context, targetAtOpen, text,
     } });
 }
 
-function SelectionChatShell({ token, load, react, jsx, layout, wrapSurface, input, context }) {
+function SelectionChatShell({ token, load, react, jsx, context }) {
   const environment = load(533992).v3();
   const overlays = load(579993).O$(load(192314).hj);
   const accessory = load(463226).DV(overlays);
@@ -194,13 +197,7 @@ function SelectionChatShell({ token, load, react, jsx, layout, wrapSurface, inpu
     const question = (Array.isArray(richText) ? richText.map(span => typeof span[0] === 'string' ? span[0] : '').join('') : '').trim();
     if (question && command('send', question)) setValue([]);
   };
-  const writer = load(670987);
-  const composer = jsx('div', { ref: compose, style: { display: 'contents' }, children: jsx(load(819464).N, {
-    disabled: !ready || !control && empty, onSubmit: control ? () => command(control) : submit,
-    children: jsx(load(input).A, { store, style: writer.fk.textInput, disabled: false, disableSuggestEdit: true,
-      pasteBehavior: 'inline', inPageFind: load(541321).Os.none, placeholder: turns.length ? '继续追问…' : '询问 AI',
-      enterBehavior: enterKeyBehavior === 'newline' ? 'soft-break' : 'block-break',
-      onEnter: enterKeyBehavior === 'send' ? submit : undefined, onCommandEnter: enterKeyBehavior === 'newline' ? submit : undefined, onEsc: close }) }) });
+  const composer = selectionComposer({ load, jsx, compose, ready, control, empty, command, submit, store, turns, enterKeyBehavior, close });
   const bodyText = (text, key) => jsx(load(111010).D, { styleKey: 'bodyRegular',
     children: jsx('span', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }, children: text }) }, key);
   const insert = async (event, index, mode) => {
@@ -281,46 +278,86 @@ function SelectionChatShell({ token, load, react, jsx, layout, wrapSurface, inpu
       ...(transcript ? { width: 'calc(100% + 32px)', marginInline: '-24px -8px' } : { width: '100%' }) },
     children: [transcript, status ? jsx('div', { role: 'status', children: bodyText(status) }) : null, composer]
   }) : composer;
-  const popup = jsx(load(369064).N, { capture: true, onEsc: close, onEnter: enterKeyBehavior === 'send' ? submit : undefined,
+  return selectionPopup({ load, jsx, close, enterKeyBehavior, submit, host, token, phase, transcript, accessory, content });
+}
+
+function selectionComposer({ load, jsx, compose, ready, control, empty, command, submit, store, turns, enterKeyBehavior, close }) {
+  const writer = load(670987);
+  return jsx('div', { ref: compose, style: { display: 'contents' }, children: jsx(load(819464).N, {
+    disabled: !ready || !control && empty, onSubmit: control ? () => command(control) : submit,
+    children: jsx(load(611983).A, { store, style: writer.fk.textInput, disabled: false, disableSuggestEdit: true,
+      pasteBehavior: 'inline', inPageFind: load(541321).Os.none, placeholder: turns.length ? '继续追问…' : '询问 AI',
+      enterBehavior: enterKeyBehavior === 'newline' ? 'soft-break' : 'block-break',
+      onEnter: enterKeyBehavior === 'send' ? submit : undefined, onCommandEnter: enterKeyBehavior === 'newline' ? submit : undefined, onEsc: close }) }) });
+}
+
+function selectionPopup({ load, jsx, close, enterKeyBehavior, submit, host, token, phase, transcript, accessory, content }) {
+  return jsx(load(369064).N, { capture: true, onEsc: close, onEnter: enterKeyBehavior === 'send' ? submit : undefined,
     debugName: 'SwitchNotionSelectionChat',
     children: jsx('div', { ref: host, 'data-notion-switch-selection-chat-host': token,
-      children: jsx(writer.AB, { layout, runningInference: phase === 'running', shouldCenterFace: !transcript, accessory, children: content }) }) });
-  if (!wrapSurface) return popup;
-  const { hP: surface, wy: surfaces } = load(316258);
-  return jsx(surface, { surface: load(139424).A.isMobile ? surfaces.mobileWriter : surfaces.writer,
-    children: popup });
+      children: jsx(load(670987).AB, { layout: 'stable', runningInference: phase === 'running', shouldCenterFace: !transcript, accessory, children: content }) }) });
+}
+
+// Build the same React elements as a new chat, without mounting hooks, focusing
+// the editor, calling the original Writer, or transmitting user content.
+function checkSelectionPopup(render) {
+  const token = 'selection-check';
+  const element = render({ completionState: { notionSwitchSelectionChat: token } });
+  if (element.type !== SelectionChatShell || element.props.token !== token) return false;
+  const { load, jsx } = element.props;
+  const content = selectionComposer({ load, jsx, turns: [], empty: true });
+  const popup = selectionPopup({ load, jsx, token, content });
+  const host = popup.props.children, shell = host.props.children;
+  const composer = shell.props.children.props.children, input = composer.props.children;
+  return !!(popup.type && host.props['data-notion-switch-selection-chat-host'] === token &&
+    shell.type && shell.props.layout === 'stable' && composer.type && input.type && input.props.placeholder === '询问 AI' &&
+    typeof load(430937).AI === 'function' && typeof load(49768).Q7 === 'function' &&
+    typeof load(661044).closeInitialPromptAndEndSession === 'function');
 }
 
 function isSelectionChatCandidate(source) {
   return source.includes('"CompletionsStore"') && source.includes('304636(') ||
     source.includes('debugName:"AgentServiceWriterPopup"') && source.includes('eventName:"runWriter"') ||
-    source.includes('debugName:"AgentWriterPopup"') && source.includes('layout:"legacy"');
+    source.includes('.O2("AgentServiceWriterPopup"');
 }
 
-function wrap({ name, load, react, jsx, layout, wrapSurface, input }) {
-  return `${[decorateReplyControl, insertionTarget, insertReplyText, SelectionChatShell].map(fn => fn.toString()).join('\n')}\nfunction ${name}(e){const token=e.completionState?.${start};return token?` +
-    `(0,${jsx}.jsx)(SelectionChatShell,{key:token,token,load:${load},react:${react},jsx:${jsx}.jsx,layout:${JSON.stringify(layout)},wrapSurface:${wrapSurface},input:${input},context:e.completionState.context}):` +
-    `(0,${jsx}.jsx)(__notionSwitchOriginalWriter,e)}function __notionSwitchOriginalWriter`;
+function wrap(name) {
+  const helpers = [decorateReplyControl, insertionTarget, insertReplyText, selectionComposer, selectionPopup,
+    SelectionChatShell, checkSelectionPopup].map(fn => fn.toString()).join('\n');
+  return `${helpers}\n${name}.__notionSwitchCheck=()=>checkSelectionPopup(${name});function ${name}(e){const token=e.completionState?.${start};return token?` +
+    '(0,u.jsx)(SelectionChatShell,{key:token,token,load:i,react:n,jsx:u.jsx,context:e.completionState.context}):' +
+    '(0,u.jsx)(__notionSwitchOriginalWriter,e)}function __notionSwitchOriginalWriter';
 }
 
 function adaptSelectionChatClient(source) {
   let output = source;
   if (source.includes('304636(e,t,i){') && [...source.matchAll(storeAnchor)].length === 1) {
-    output = output.replace(storeAnchor, match => `${match}(${installHandoff.toString()})(a);`);
+    output = output.replace(storeAnchor, match => `${match}(${installHandoff.toString()})(a,i);`);
   }
-  for (const variant of writerVariants) {
-    const matches = [...source.matchAll(variant.signature)];
-    const debugName = variant.layout === 'stable' ? 'AgentServiceWriterPopup' : 'AgentWriterPopup';
-    if (matches.length !== 1 || !source.includes(`debugName:"${debugName}"`) ||
-        !source.includes(`${variant.load}(670987).AB,{layout:"${variant.layout}"`) ||
-        !source.includes(`${variant.load}(819464).N`) || !source.includes(`${variant.load}(${variant.input}).A`) ||
-        source.includes(`${variant.load}(316258).hP`) !== variant.wrapSurface) continue;
-    const [signature, name, originalBodyStart] = matches[0];
-    output = output.replace(signature, () => wrap({ ...variant, name }) + originalBodyStart);
+  // Expose the same dependency used by the stable native popup to the store's
+  // check, keeping the module loader private to this renderer.
+  const loader = /([\w$]+)=new\(i\(552709\)\)\.O2\("AgentServiceWriterPopup",/g;
+  const matches = [...source.matchAll(loader)];
+  const entry = 'i.d(t,{CompletionPopup:()=>';
+  if (matches.length === 1 && source.split(entry).length === 2) {
+    const dependency = matches[0][1];
+    const component = /([\w$]+)=\(0,i\(552709\)\._h\)\(([\w$]+),e=>e\.AgentServiceWriterPopup\)/.exec(source);
+    if (component?.[2] === dependency && source.includes(`"agent_service"===r.writerBackend?(0,p.jsx)(${component[1]},{completionState:r})`)) {
+      output = output.replace(entry, () => `i.d(t,{__notionSwitchWriter:()=>${dependency},CompletionPopup:()=>`);
+    }
+  }
+  const writers = [...source.matchAll(writerSignature)];
+  if (writers.length === 1) {
+    const [signature, name, originalBodyStart] = writers[0];
+    if ([`AgentServiceWriterPopup:()=>${name}}`, 'debugName:"AgentServiceWriterPopup"', 'eventName:"runWriter"',
+      'n=i(635790)', 'u=i(440302)', '(0,u.jsx)(i(369064).N,', 'i(670987).AB,{layout:"stable"',
+      'i(819464).N,{', 'i(611983).A,{'].every(anchor => source.includes(anchor))) {
+      output = output.replace(signature, () => wrap(name) + originalBodyStart);
+    }
   }
   if (output === source) return source;
   try { new Script(output); return output; }
   catch { return source; }
 }
 
-module.exports = { storeAsset, popupAsset, isSelectionChatCandidate, adaptSelectionChatClient };
+module.exports = { storeAsset, popupAsset, loaderAsset, isSelectionChatCandidate, adaptSelectionChatClient };

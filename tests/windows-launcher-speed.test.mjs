@@ -53,7 +53,7 @@ test('launch timings exclude quick search, hidden documents, late pages and inva
 });
 
 test('compiled EXE restores only its own running prototype and falls back to bundled Node on stale state',
-  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+  { skip: process.platform !== 'win32' && 'platform:win32', timeout: 30000 }, async t => {
     const parent = path.resolve('.notion-switch');
     fs.mkdirSync(parent, { recursive: true });
     const root = fs.mkdtempSync(path.join(parent, 'test-launcher-fast-'));

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import platformModule from '../src/platform/index.cjs';
 
 test('Windows runtime finalization brands the actual executable used by Shell icon fallbacks and preserves the original installation',
-  { skip: process.platform !== 'win32', timeout: 30000 }, t => {
+  { skip: process.platform !== 'win32' && 'platform:win32', timeout: 30000 }, t => {
     const parent = path.resolve('.notion-switch'); fs.mkdirSync(parent, { recursive: true });
     const root = fs.mkdtempSync(path.join(parent, 'test-runtime-icon-中文 '));
     t.after(() => { assert.equal(path.dirname(root), parent); fs.rmSync(root, { recursive: true, force: true }); });

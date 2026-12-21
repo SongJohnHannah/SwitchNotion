@@ -1,10 +1,10 @@
 const { likelyTarget, knownAsset, scriptAsset } = require('./automatic.cjs');
 const { adaptThinkingClient, isThinkingCandidate } = require('./thinking-menu.cjs');
-const { adaptSelectionChatClient, isSelectionChatCandidate, storeAsset, popupAsset } = require('./selection-chat.cjs');
+const { adaptSelectionChatClient, isSelectionChatCandidate, storeAsset, popupAsset, loaderAsset } = require('./selection-chat.cjs');
 const legacyKinds = { '34706': 'availability', '95271': 'availability', '96975': 'models', '32453': 'provider', '58104': 'provider',
-  '17521': 'audio', '89269': 'recording', '91814': 'recording', '17048': 'connection', '57590': 'autofill', '51103': 'attachments' };
+  '17521': 'audio', '89269': 'recording', '91814': 'recording', '58970': 'recording', '17048': 'connection', '57590': 'autofill', '51103': 'attachments' };
 const moduleKinds = { '811656': 'availability', '459724': 'models', '60217': 'provider', '328616': 'audio',
-  '331787': 'recording', '372201': 'recording', '329948': 'recording', '329462': 'recording', '837559': 'recording',
+  '331787': 'recording', '372201': 'recording', '329948': 'recording', '329462': 'recording', '837559': 'recording', '757417': 'recording',
   '241978': 'connection', '697264': 'connection', '414741': 'autofill', '175529': 'attachments' };
 const kindForAsset = asset => legacyKinds[asset.split('-')[0]] ? { notionSwitchKind: legacyKinds[asset.split('-')[0]] } : {};
 // Classification only scopes dependencies and failure reporting. It never
@@ -42,15 +42,30 @@ async function candidateScript(response, asset) {
   return likelyTarget(source, asset) || isThinkingCandidate(source) || isSelectionChatCandidate(source) ? source : null;
 }
 async function adaptResponse(response, asset, options = {}) {
-  const source = await candidateScript(response, asset); if (source === null) return null;
+  const writer = popupAsset.test(asset) || loaderAsset.test(asset);
+  const source = await candidateScript(response, asset);
+  if (source === null) {
+    if (writer && response.ok) throw Object.assign(Error('Unrecognized selection popup'), { notionSwitchKind: 'selection' });
+    return null;
+  }
   const kinds = scriptKinds(source, asset), records = [];
+  if (writer) kinds.push('selection');
   let patched;
   try {
     if (kinds.some(kind => ['audio', 'recording', 'connection'].includes(kind))) await options.prepare?.();
     const nativeAdapter = scriptAsset.test(asset) && source.length <= limit && likelyTarget(source, asset);
     patched = nativeAdapter ? await require('../client-compat.cjs').adaptClientAsync(source, asset, { ...options, onAdaptation: record => records.push(record) }) : source;
-    if (isThinkingCandidate(source)) patched = adaptThinkingClient(patched);
-    if (isSelectionChatCandidate(source)) patched = adaptSelectionChatClient(patched);
+    if (isThinkingCandidate(source)) {
+      const output = adaptThinkingClient(patched);
+      if (output !== patched && !nativeAdapter) records.push({ kind: 'thinking' });
+      patched = output;
+    }
+    if (isSelectionChatCandidate(source) || writer) {
+      const output = adaptSelectionChatClient(patched);
+      if (writer && output === patched) throw Error('Changed selection popup');
+      if (output !== patched) records.push({ kind: 'selection' });
+      patched = output;
+    }
     if (options.localSpeechEnabled && storeAsset.test(asset)) patched = require('./speech-check.cjs').adaptSpeechCheck(source, asset, patched);
     if (!nativeAdapter && patched === source) return null;
   } catch (error) {

@@ -5,7 +5,7 @@ const { adaptRecordingClient } = require('../speech/client.cjs');
 const { requestSpeechToken, reviewedSpeechHash } = require('../speech/client-state.cjs');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const isMacSpeechCandidate = source => typeof source === 'string' &&
-  (/[,{]\s*(?:372201|329462|837559)\s*\(/.test(source) || /[,{]\s*(?:328616|697264)\s*\(/.test(source) && source.includes('(211589)'));
+  (/[,{]\s*(?:372201|329462|837559|757417)\s*\(/.test(source) || /[,{]\s*(?:328616|697264)\s*\(/.test(source) && source.includes('(211589)'));
 
 function speechModules(source) {
   if (typeof source !== 'string' || source.length > 2 * 1024 * 1024) throw Error('Unreviewed Mac speech script');
@@ -74,7 +74,9 @@ function adaptMacSpeech(source, asset, options = {}) {
       if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw Error('Expected local audio endpoint');
       output = once(output, 'let l=`${o}?${u.toString()}`;', 'let l=' + JSON.stringify(url.origin) + '+"?"+u.toString();');
     }
-    if (record.kind === 'recording') output = adaptRecordingClient(output, '89269-', { inputMode, gateModuleId: 211589, transportModuleId: 697264, detachedStop: record.detachedStop });
+    if (record.kind === 'recording') output = adaptRecordingClient(output, '89269-', {
+      inputMode, gateModuleId: 211589, transportModuleId: 697264, detachedStop: record.detachedStop, inlineEncoder: record.inlineEncoder
+    });
     if (record.kind === 'connection') output = once(output, 'e.api.callApi({eventName:"getAudioProcessorAuthToken",environment:e,data:{}})',
       '(' + requestSpeechToken.toString() + ')(e,{eventName:"getAudioProcessorAuthToken",environment:e,data:{}})');
     // Preserve module-level strict mode before inserting renderer-local state.

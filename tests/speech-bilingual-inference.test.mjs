@@ -8,7 +8,7 @@ import audio from '../src/meeting-audio.cjs';
 
 test('a continuous recording preserves both languages when the speaker changes between English and Chinese',
   process.env.NOTION_SWITCH_TEST_GPU === '1' ? { timeout: 120000 } : { skip: 'Explicit local GPU bilingual acceptance test' }, async t => {
-    const root = path.resolve('.notion-switch');
+    const root = path.resolve(process.env.NOTION_SWITCH_TEST_ROOT || '.notion-switch');
     const provider = new OperatorSessionClient({ root }); provider.retain();
     const decode = name => speech.decodeWav(fs.readFileSync(path.resolve('research/speech-fixtures/' + name + '.wav'))).pcm;
     try {

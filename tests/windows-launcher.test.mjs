@@ -71,7 +71,7 @@ test('a minimized Windows app must be restored before launch validation succeeds
 });
 
 test('Windows double-click opens each requested window through the running runtime before any preparation',
-  { skip: process.platform !== 'win32', timeout: 25000 }, async t => {
+  { skip: process.platform !== 'win32' && 'platform:win32', timeout: 25000 }, async t => {
     const parent = path.resolve('.notion-switch'); fs.mkdirSync(parent, { recursive: true });
     const root = fs.mkdtempSync(path.join(parent, 'test-launcher-restart-中文 空格-'));
     const scripts = path.join(root, 'scripts'), state = path.join(root, '.notion-switch'), runtime = path.join(state, 'runtime');
@@ -119,7 +119,7 @@ test('Windows double-click opens each requested window through the running runti
   });
 
 test('another double-click brings forward the compiled Windows loading window and keeps the pending launch',
-  { skip: process.platform !== 'win32', timeout: 25000 }, async t => {
+  { skip: process.platform !== 'win32' && 'platform:win32', timeout: 25000 }, async t => {
     const parent = path.resolve('.notion-switch'); fs.mkdirSync(parent, { recursive: true });
     const root = fs.mkdtempSync(path.join(parent, 'test-launcher-中文 空格-'));
     const scripts = path.join(root, 'scripts'), state = path.join(root, '.notion-switch');
@@ -159,7 +159,7 @@ setTimeout(() => {}, 2200);
   });
 
 test('Windows opens the installation picker only after preparation requests it and retries the same target',
-  { skip: process.platform !== 'win32', timeout: 15000 }, async t => {
+  { skip: process.platform !== 'win32' && 'platform:win32', timeout: 15000 }, async t => {
     const parent = path.resolve('.notion-switch'), root = fs.mkdtempSync(path.join(parent, 'test-launcher-bootstrap-'));
     const scripts = path.join(root, 'scripts'), state = path.join(root, '.notion-switch');
     fs.mkdirSync(scripts); fs.mkdirSync(state);

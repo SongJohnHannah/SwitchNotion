@@ -5,7 +5,7 @@ import path from 'node:path';
 import { OperatorSessionClient } from '../src/speech/operator-session-client.cjs';
 test('real offline GPU rejects non-speech, retains genuine spoken outro and decodes browser recordings',
   process.env.NOTION_SWITCH_TEST_GPU === '1' ? { timeout: 120000 } : { skip: 'Explicit local GPU fixture test' }, async () => {
-    const root = path.resolve('.notion-switch');
+    const root = path.resolve(process.env.NOTION_SWITCH_TEST_ROOT || '.notion-switch');
     const provider = new OperatorSessionClient({ root });
     try {
       provider.retain(); await provider.probe();

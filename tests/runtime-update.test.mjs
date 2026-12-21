@@ -429,7 +429,7 @@ test('live prototypes and concurrent launchers are never overwritten', t => {
   const release = launchLock(f.root); assert.throws(() => launchLock(f.root), /正在准备启动/); release(); launchLock(f.root)();
 });
 
-test('a stale control PID reused by an unrelated process does not prevent Windows startup', { skip: process.platform !== 'win32' }, t => {
+test('a stale control PID reused by an unrelated process does not prevent Windows startup', { skip: process.platform !== 'win32' && 'platform:win32' }, t => {
   const f = fixture(t); build(f.source, '7.40.20');
   // The Node test runner is alive, but is not this isolated Notion executable.
   fs.writeFileSync(path.join(f.root, 'control.json'), JSON.stringify({ pid: process.pid }));
@@ -438,7 +438,7 @@ test('a stale control PID reused by an unrelated process does not prevent Window
   assert.equal(fs.existsSync(path.join(f.root, 'runtime/Notion.exe')), true);
 });
 
-test('an untracked Windows runtime process blocks the swap with recovery guidance and updates resume after it exits', { skip: process.platform !== 'win32' }, async t => {
+test('an untracked Windows runtime process blocks the swap with recovery guidance and updates resume after it exits', { skip: process.platform !== 'win32' && 'platform:win32' }, async t => {
   const f = fixture(t); build(f.source, '7.40.20'); prepareRuntime(f); acceptRuntime(f);
   const runtime = path.join(f.root, 'runtime');
   const archive = fs.readFileSync(path.join(runtime, 'resources/app.asar'));

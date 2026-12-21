@@ -197,20 +197,32 @@ for (const name of updatedRecorders) test(`${name} delegates detached stops and 
   assert.deepEqual(events, ['detached', 'capture', 'indicator-cleared', 'queue', 'drain', 'active']);
 });
 
-for (const [name, moduleId] of [[assets.recording, 372201], ...updatedRecorders.map(name => [name, 329462])]) test(`${name} releases capture and drains all tail samples on consecutive recordings`, { skip: missingFixture([name]) }, async () => {
+for (const [name, moduleId] of [[assets.recording, 372201], ...updatedRecorders.map(name => [name, 329462]),
+  ['58970-2e76db2b48755a17.js', 757417]]) test(`${name} releases capture and drains all tail samples on consecutive recordings`, { skip: missingFixture([name]) }, async () => {
   const source = adaptMacSpeech(fs.readFileSync(cached(name), 'utf8'), name, options);
   const ast = parse(source, { ecmaVersion: 2024 }), module = ast.body[1].expression.arguments[0].elements[1].properties.find(node => node.key.value === moduleId);
   const native = source.slice(module.start, module.end), alias = /\b([A-Za-z_$][\w$]*)=\(\)=>i\(585823\)/.exec(native)[1];
   const recorder = module.value.body.body.find(node => node.type === 'ClassDeclaration' && node.body.body.some(method => method.key?.name === 'stopDictation'));
-  const method = recorder.body.body.find(node => node.key?.name === 'stopDictation');
+  const methods = recorder.body.body.filter(node => ['stopDictation', 'localAudioEncoder'].includes(node.key?.name));
+  const inline = moduleId === 757417;
   const state = { state: {}, setState(value) { this.state = value; } }, events = [];
   const load = id => {
     if (id === 697264) return { H1: () => 'owner', Tg: async owner => { assert.equal(owner, 'owner'); events.push('drained'); } };
     if (id === 216735) return { $g: async value => events.push('audio:' + value.base64Audio) };
-    if (id === 392719) return { Rk: async pieces => String(pieces[0].length), c9: () => events.push('capture-flag-cleared') };
+    if (id === 392719) return { Rk: inline ? undefined : async pieces => String(pieces[0].length), c9: () => events.push('capture-flag-cleared') };
     assert.fail('Unexpected native stop import: ' + id);
   };
-  const actions = vm.runInNewContext('(class {' + source.slice(method.start, method.end) + '})', { i: load, [alias]: () => ({ Ay: state }), setTimeout, clearTimeout, Float32Array });
+  // Exercise the reviewed closure's FileReader path with synthetic PCM only.
+  const encoder = module.value.body.body.find(node => node.type === 'FunctionDeclaration' && node.id.name === 'd');
+  class FileReader {
+    readAsDataURL(blob) {
+      this.result = 'data:audio/test;base64,' + blob.size / Float32Array.BYTES_PER_ELEMENT;
+      queueMicrotask(() => this.onloadend());
+    }
+  }
+  const actions = vm.runInNewContext((inline ? source.slice(encoder.start, encoder.end) : '') +
+    '(class {' + methods.map(node => source.slice(node.start, node.end)).join('') + '})',
+    { i: load, [alias]: () => ({ Ay: state }), setTimeout, clearTimeout, Float32Array, Blob, FileReader });
   let release;
   Object.assign(actions, { sessionOwnership: { getCurrentGeneration: () => 1, isCurrentGeneration: () => true },
     audioEncoderQueue: { afterFlush: () => new Promise(resolve => { release = resolve; }), enqueue: run => run() },

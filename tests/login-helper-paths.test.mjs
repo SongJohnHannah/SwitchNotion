@@ -39,7 +39,7 @@ for (const id of ['win32', 'darwin']) test(`${id} login helpers use the recorded
   }
 });
 
-test('the actual Windows login helper accepts the explicitly selected state directory and rejects other roots', { skip: process.platform !== 'win32' }, t => {
+test('the actual Windows login helper accepts the explicitly selected state directory and rejects other roots', { skip: process.platform !== 'win32' && 'platform:win32' }, t => {
   const f = fixture(t);
   const invoke = root => JSON.parse(execFileSync(process.execPath, [path.join(project, 'scripts/login-helper.cjs'), 'status', '--root', root], {
     cwd: project, windowsHide: true, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1',

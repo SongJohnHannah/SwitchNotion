@@ -7,9 +7,9 @@ const require = createRequire(import.meta.url);
 const { parse } = require('../src/compat/parser.cjs');
 const { adaptClient } = require('../src/client-compat.cjs');
 const assets = {
-  availability: '95271-adf135991da29369.js',
-  autofill: '57590-1ff6559994fff905.js',
-  attachments: '51103-2e3dc6cde9c9f009.js'
+  availability: '34706-bcecd15ad9314347.js',
+  autofill: '57590-c5d2b22f95efd06c.js',
+  attachments: '51103-64bd938b93b1e7bf.js'
 };
 const sample = kind => new URL('../research/.public-assets/' + assets[kind], import.meta.url);
 const fixtureOptions = kind => fs.existsSync(sample(kind)) ? {} : { skip: 'Official public client fixture is not distributed.' };
@@ -29,7 +29,7 @@ test('current AI availability preserves workspace restrictions and ordinary feat
   const module = reviewedModule('availability', '811656'), exports = {};
   const nativeRequire = id => {
     if (id === 48697) return { Xk: (restrictions, type) => restrictions.includes(type), HB: () => assert.fail('Unexpected feature type') };
-    if (id === 900989) return { N8: () => false };
+    if (id === 676318) return { N8: () => false };
     if (id === 337174) return { hj: value => value };
     return {};
   };

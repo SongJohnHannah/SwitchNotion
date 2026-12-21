@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
+import fs from 'node:fs';
 import { setupSelectionChat } from '../src/selection-chat.cjs';
 import { adaptResponse } from '../src/compat/response.cjs';
 import { ProviderRouter } from '../src/provider.cjs';
@@ -97,9 +98,21 @@ for (const exportAlias of ['r', 'n']) test(`native handoff handles CompletionsSt
   const response = await adaptResponse(new Response(source.padEnd(2_150_000)), 'UISpacePermissionGroupToken-0123456789abcdef.js');
   assert.ok(response?.changed);
   const exports = {}, document = Object.assign(new EventTarget(), { documentElement: { dataset: {} } });
-  const load = () => ({ exposeDebugValue() {} });
+  const popup = {};
+  const load = id => id === 712155 ? { aiDependency: { load: async () => popup } } : { exposeDebugValue() {} };
   load.d = (out, _values, extra) => { out.store = extra.default; };
-  vm.runInNewContext(await response.response.text(), { document, exports, load });
+  const context = { document, exports, load };
+  vm.runInNewContext(await response.response.text(), context);
+  const verify = context.__notionSwitchVerifySelectionChat;
+  assert.equal(await verify(), 'menu');
+  document.documentElement.dataset.notionSwitchSelectionChatMenu = '1';
+  assert.equal(await verify(), 'loader');
+  const writer = {};
+  popup.__notionSwitchWriter = { load: async () => writer };
+  assert.equal(await verify(), 'popup');
+  writer.AgentServiceWriterPopup = { __notionSwitchCheck: () => true };
+  assert.equal(await verify(), 'ready');
+  assert.equal(exports.store.state.type, 'closed');
   const { store } = exports, { dataset } = document.documentElement;
   assert.equal(dataset.notionSwitchSelectionChatReady, '1');
   const ordinary = { type: 'agentCompletionPopup', stage: 'initialPrompt', autoSubmit: true, pendingSkill: 'test' };
@@ -111,6 +124,7 @@ for (const exportAlias of ['r', 'n']) test(`native handoff handles CompletionsSt
   dataset.notionSwitchSelectionChat = randomUUID();
   store.setState(ordinary);
   assert.equal(store.state.notionSwitchSelectionChat, dataset.notionSwitchSelectionChat);
+  assert.equal(store.state.writerBackend, 'agent_service');
   assert.equal(store.state.autoSubmit, undefined);
   assert.equal(store.state.pendingSkill, undefined);
   document.dispatchEvent(new Event('notion-switch:selection-chat-cancel'));
@@ -177,38 +191,81 @@ test('pausing buffers the same reply and a new question keeps only visible text 
   assert.deepEqual(await next, { ok: true });
 });
 
-for (const completionStateAlias of ['r', 'a']) test(`Writer reuses the native shell and composer with completion state named ${completionStateAlias}`, async () => {
-  const source = `const i={useCallback:fn=>fn,useRef:current=>({current}),useState:value=>[value,()=>{}],useMemo:fn=>fn(),useLayoutEffect(){}},u={jsx:(type,props)=>({type,props})};
-    const n=id=>globalThis.modules[id];
-    function k(e){let t,{completionState:${completionStateAlias}}=e,event={eventName:"runWriter"};globalThis.edits++;
-      return (0,u.jsx)(n(369064).N,{debugName:"AgentServiceWriterPopup",children:(0,u.jsx)(n(670987).AB,{layout:"stable",children:(0,u.jsx)(n(819464).N,{children:(0,u.jsx)(n(611983).A,{})})})});
-    } globalThis.render=k;`;
-  const response = await adaptResponse(new Response(source), 'AgentServiceWriterPopup-f7598f126160c435.js');
-  assert.ok(response?.changed);
+function writerFixture() {
   const textInput = { fontSize: 14 }, store = { getValue: () => [] };
   const context = vm.createContext({ edits: 0, modules: {
     533992: { v3: () => ({}) }, 579993: { O$: () => ({}), K8: fn => fn() }, 192314: { hj: {}, jJ: {} }, 463226: { DV: () => null },
-    505092: { n() {} }, 369064: { N: 'native-keyboard' }, 670987: { AB: 'native-writer-shell', fk: { textInput } },
+    661044: { closeInitialPromptAndEndSession() {} }, 505092: { n() {} }, 369064: { N: 'native-keyboard' }, 670987: { AB: 'native-writer-shell', fk: { textInput } },
     430937: { AI: () => ({ store, setValue() {} }) }, 49768: { Q7() {} }, 819464: { N: 'native-compose-and-submit' },
     611983: { A: 'native-rich-text-input' }, 541321: { Os: { none: 0 } }, 247438: { w9s: () => true }
   } });
-  vm.runInContext(await response.response.text(), context);
-  const token = randomUUID();
-  const chat = context.render({ completionState: { notionSwitchSelectionChat: token } });
-  const keyboard = chat.type(chat.props);
-  const shell = keyboard.props.children.props.children;
-  assert.equal(keyboard.type, 'native-keyboard');
-  assert.equal(shell.type, 'native-writer-shell');
-  assert.equal(keyboard.props.children.props['data-notion-switch-selection-chat-host'], token);
-  assert.equal(shell.props.shouldCenterFace, true);
-  const composer = shell.props.children.props.children;
-  assert.equal(composer.type, 'native-compose-and-submit');
-  assert.equal(composer.props.children.type, 'native-rich-text-input');
-  assert.equal(composer.props.children.props.style, textInput);
-  assert.equal(composer.props.children.props.store, store);
-  assert.equal(composer.props.children.props.placeholder, '询问 AI');
+  Object.assign(context.modules, {
+    635790: { useCallback: fn => fn, useRef: current => ({ current }), useState: value => [value, () => {}],
+      useMemo: fn => fn(), useLayoutEffect() {} },
+    440302: { jsx: (type, props) => ({ type, props }) }
+  });
+  function checkChat(render) {
+    assert.equal(render.__notionSwitchCheck(), true);
+    const token = randomUUID();
+    const chat = render({ completionState: { notionSwitchSelectionChat: token } });
+    const keyboard = chat.type(chat.props);
+    const shell = keyboard.props.children.props.children;
+    assert.equal(keyboard.type, 'native-keyboard');
+    assert.equal(shell.type, 'native-writer-shell');
+    assert.equal(keyboard.props.children.props['data-notion-switch-selection-chat-host'], token);
+    assert.equal(shell.props.shouldCenterFace, true);
+    const composer = shell.props.children.props.children;
+    assert.equal(composer.type, 'native-compose-and-submit');
+    assert.equal(composer.props.children.type, 'native-rich-text-input');
+    assert.equal(composer.props.children.props.style, textInput);
+    assert.equal(composer.props.children.props.store, store);
+    assert.equal(composer.props.children.props.placeholder, '询问 AI');
+    assert.equal(shell.props.layout, 'stable');
+  }
+  return { context, checkChat };
+}
+
+const asset = 'AgentServiceWriterPopup-aaf40fa86d206e3b.js';
+const source = `const i=id=>globalThis.modules[id],n=i(635790),u=i(440302);
+  function x(e){let t,{completionState:a}=e,event={eventName:"runWriter"};globalThis.edits++;
+    return (0,u.jsx)(i(369064).N,{debugName:"AgentServiceWriterPopup",children:(0,u.jsx)(i(670987).AB,{layout:"stable",children:(0,u.jsx)(i(819464).N,{children:(0,u.jsx)(i(611983).A,{})})})})}
+  globalThis.render=({AgentServiceWriterPopup:()=>x}).AgentServiceWriterPopup()`;
+
+test('current Writer binds the selection host without opening an ordinary edit during checks', async () => {
+  const { context, checkChat } = writerFixture();
+  const result = await adaptResponse(new Response(source), asset);
+  assert.deepEqual(result.kinds, ['selection']);
+  vm.runInContext(await result.response.text(), context);
+  checkChat(context.render);
   assert.equal(context.edits, 0);
+  delete context.modules[611983].A;
+  assert.equal(context.render.__notionSwitchCheck(), false);
   const edit = context.render({ completionState: {} });
   assert.equal(edit.type(edit.props).props.debugName, 'AgentServiceWriterPopup');
   assert.equal(context.edits, 1);
+});
+
+test('legacy Writer is never wrapped and changed current popup assets cannot silently pass', async () => {
+  assert.equal(await adaptResponse(new Response(source), 'agentWriter-abc342f129f7d334.js'), null);
+  for (const text of [source.replace('(635790)', '(123456)'), source.replace('(611983)', '(602430)'),
+    source.replace('layout:"stable"', 'layout:"legacy"'), source.replace('AgentServiceWriterPopup:()=>x', 'AgentServiceWriterPopup:()=>z'), 'changed']) {
+    const response = new Response(text);
+    await assert.rejects(adaptResponse(response, asset), /selection popup/);
+    assert.equal(await response.text(), text);
+  }
+});
+
+const file = new URL('../research/.public-assets/' + asset, import.meta.url);
+test('current public Writer builds the selection chat from its native export', { skip: !fs.existsSync(file) && 'public fixture not cached' }, async () => {
+  const result = await adaptResponse(new Response(fs.readFileSync(file)), asset);
+  assert.ok(result?.changed);
+  const { context, checkChat } = writerFixture();
+  vm.runInContext(await result.response.text(), context);
+  const exports = {};
+  Object.assign(context.modules, { 467862: { E: class {} }, 752010: { YK: value => value }, 93118: { ak() {} } });
+  const load = id => context.modules[id] || {};
+  load.r = () => {};
+  load.d = (target, getters) => Object.defineProperty(target, 'AgentServiceWriterPopup', { get: getters.AgentServiceWriterPopup });
+  context.rspackChunknotion_next[0][1][417153]({}, exports, load);
+  checkChat(exports.AgentServiceWriterPopup);
 });

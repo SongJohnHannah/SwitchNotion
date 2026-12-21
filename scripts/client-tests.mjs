@@ -1,12 +1,46 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import checklist from '../src/update-checklist.cjs';
+import { gpuTests } from './update-platform.mjs';
 
 export function testFiles(project) {
   const directory = path.join(project, 'tests');
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory).filter(name => name.endsWith('.test.mjs')).sort().map(name => path.join('tests', name));
+}
+
+// Some tests execute public frontend fragments. Cache only the exact reviewed
+// bytes, before Node discovers the tests and decides which cases to skip.
+export async function prepareTestAssets(project, fetchImpl = fetch, timeout = 20000) {
+  const manifest = path.join(project, 'tests/fixtures/update-assets.json');
+  if (!fs.existsSync(manifest)) return [];
+  const directory = path.join(project, 'research/.public-assets');
+  const pending = Object.entries(JSON.parse(fs.readFileSync(manifest, 'utf8')))
+    .filter(([name]) => /^[\w-]+-[a-f0-9]{16}\.js$/.test(name) && !fs.existsSync(path.join(directory, name)));
+  const signal = AbortSignal.timeout(timeout), missing = [];
+  async function worker() {
+    while (pending.length && !signal.aborted) {
+      const [name, digest] = pending.shift();
+      try {
+        const response = await fetchImpl('https://app.notion.com/_assets/' + name, { signal, redirect: 'error', credentials: 'omit' });
+        if (!response.ok || !response.headers.get('content-type')?.includes('javascript')) throw Error();
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of response.body) {
+          if ((size += chunk.length) > 6 * 1024 * 1024) throw Error();
+          chunks.push(chunk);
+        }
+        const data = Buffer.concat(chunks);
+        if (createHash('sha256').update(data).digest('hex') !== digest) throw Error();
+        fs.mkdirSync(directory, { recursive: true });
+        fs.writeFileSync(path.join(directory, name), data, { flag: 'wx' });
+      } catch { missing.push(name); }
+    }
+  }
+  await Promise.all(Array.from({ length: 4 }, worker));
+  return missing.concat(pending.map(([name]) => name));
 }
 
 export async function runProjectTests({ project, root, timeoutMs = 3600000, perTestMs = 900000, spawnImpl = spawn, onGroup } = {}) {
@@ -21,20 +55,30 @@ export async function runProjectTests({ project, root, timeoutMs = 3600000, perT
   // Nested test runs inherit the parent runner's child context and would exit early.
   delete env.NODE_TEST_CONTEXT;
   env.NODE_NO_WARNINGS = '1';
+  if (onGroup) env.NOTION_SWITCH_TEST_ROOT = root;
   const deadline = Date.now() + timeoutMs;
-  const groups = onGroup ? checklist.testGroups(files) : [{ id: 'all', name: 'All tests', files }];
+  const groups = onGroup ? checklist.testGroups(files.filter(file => !gpuTests.includes(path.basename(file)))) :
+    [{ id: 'all', name: 'All tests', files }];
   let ok = true, lastCode = 0;
   try {
+    if (onGroup) {
+      const missing = await prepareTestAssets(project, fetch, Math.max(1, Math.min(20000, deadline - Date.now())));
+      if (missing.length) fs.writeSync(descriptor, '未取得已核对的公开脚本样本 · ' + missing.join('、') + '\n');
+    }
     for (const group of groups) {
       if (!group.files.length) { onGroup?.(group.id, { auto: 'skipped' }); continue; }
       if (Date.now() >= deadline) return { ok: false, timedOut: true, log };
       fs.writeSync(descriptor, `\n--- ${group.name} ---\n`);
       onGroup?.(group.id, { auto: 'running' });
       const outcome = await runGroup(group.files, { project, env, descriptor, perTestMs, deadline, spawnImpl });
-      const { passed, failed, skipped } = outcome.counts;
-      const auto = outcome.ok ? passed ? skipped > outcome.notApplicable ? 'partial' : 'passed' : 'skipped' : 'failed';
-      onGroup?.(group.id, { auto, passed, failed, skipped, timedOut: !!outcome.timedOut,
-        detail: outcome.timedOut ? '测试超时' : outcome.ok ? (outcome.notApplicable ? '已跳过仅适用于 Mac 的用例' : '') :
+      const { passed, failed } = outcome.counts;
+      const skipped = Math.max(0, outcome.counts.skipped - outcome.notApplicable);
+      const otherPlatform = process.platform === 'win32' ? 'Mac' : 'Windows';
+      const detail = [outcome.notApplicable ? outcome.notApplicable + ' 项仅适用于 ' + otherPlatform : '',
+        skipped ? '有未执行的测试，详见 client-update-tests.log' : ''].filter(Boolean).join(' · ');
+      const auto = outcome.ok ? passed ? skipped ? 'partial' : 'passed' : 'skipped' : 'failed';
+      onGroup?.(group.id, { auto, passed, failed, skipped, notApplicable: outcome.notApplicable, timedOut: !!outcome.timedOut,
+        detail: outcome.timedOut ? '测试超时' : outcome.ok ? detail :
           (outcome.failures.join('、') || group.name) + ' · 见 client-update-tests.log' });
       if (outcome.timedOut) return { ok: false, timedOut: true, log };
       if (!outcome.ok) { ok = false; lastCode = outcome.code; }
@@ -57,7 +101,8 @@ async function runGroup(files, { project, env, descriptor, perTestMs, deadline, 
     const lines = (partial + chunk).split(/\r?\n/);
     partial = lines.pop().slice(-512);
     for (const line of lines) {
-      if (process.platform === 'win32' && line.endsWith(' # SKIP platform:darwin')) notApplicable++;
+      if (process.platform === 'win32' && line.endsWith(' # SKIP platform:darwin') ||
+          process.platform === 'darwin' && line.endsWith(' # SKIP platform:win32')) notApplicable++;
       const failed = /^not ok \d+ - (.+)/.exec(line);
       if (failed && failures.length < 3) failures.push(failed[1].slice(0, 120));
     }

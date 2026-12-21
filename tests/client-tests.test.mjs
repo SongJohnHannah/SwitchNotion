@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { runProjectTests, testFiles } from '../scripts/client-tests.mjs';
+import { createHash } from 'node:crypto';
+import { prepareTestAssets, runProjectTests, testFiles } from '../scripts/client-tests.mjs';
 
 function removeWithRetry(directory) {
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -63,4 +64,34 @@ test('the live checklist reports ordered groups separately and keeps running aft
   assert.deepEqual(events.filter(([id]) => ['chat', 'meeting', 'other'].includes(id)).map(([id, state]) => [id, state.auto]),
     [['chat', 'running'], ['chat', 'failed'], ['meeting', 'running'], ['meeting', 'partial'], ['other', 'running'], ['other', 'passed']]);
   assert.equal(events.find(([id, state]) => id === 'meeting' && state.auto === 'partial')[1].skipped, 1);
+});
+
+test('update fetches missing fixtures before discovery and never caches a changed or unavailable script', async t => {
+  const { directory } = project(t, '');
+  const fixture = path.join(directory, 'tests/fixtures');
+  fs.mkdirSync(fixture);
+  const names = ['valid', 'changed', 'offline'].map(name => name + '-0123456789abcdef.js');
+  const digest = createHash('sha256').update('reviewed').digest('hex');
+  fs.writeFileSync(path.join(fixture, 'update-assets.json'), JSON.stringify(Object.fromEntries(names.map(name => [name, digest]))));
+  const requested = [];
+  const download = async (url, options) => {
+    requested.push(url);
+    if (url.includes('offline')) throw Error('offline');
+    return new Response(url.includes('changed') ? 'changed' : 'reviewed', { headers: { 'content-type': 'application/javascript' } });
+  };
+  assert.deepEqual((await prepareTestAssets(directory, download)).sort(), names.slice(1));
+  assert.deepEqual(fs.readdirSync(path.join(directory, 'research/.public-assets')), [names[0]]);
+  await prepareTestAssets(directory, download);
+  assert.equal(requested.filter(url => url === 'https://app.notion.com/_assets/' + names[0]).length, 1);
+});
+
+test('update separates tests exclusive to the other OS from missing local samples', async t => {
+  const other = process.platform === 'darwin' ? 'win32' : 'darwin';
+  const { directory, root } = project(t, "import test from 'node:test'; test('current', () => {}); test('foreign', {skip:'platform:" + other + "'}, () => {})");
+  const events = [];
+  await runProjectTests({ project: directory, root, onGroup: (id, state) => events.push(state) });
+  const result = events.find(state => state.passed);
+  assert.equal(result.auto, 'passed');
+  assert.equal(result.skipped, 0);
+  assert.equal(result.notApplicable, 1);
 });

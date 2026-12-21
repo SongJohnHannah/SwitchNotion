@@ -355,7 +355,7 @@ async function route(request, passthrough, ses) {
     }
     catch (error) {
       const failedKinds = error.notionSwitchKinds || [error.notionSwitchKind];
-      if (!failedKinds.length || !failedKinds.every(kind => ['availability', 'models', 'provider', 'autofill', 'attachments'].includes(kind))) nativeSpeech.lifecycleReady = false;
+      if (!failedKinds.length || !failedKinds.every(kind => ['availability', 'models', 'provider', 'autofill', 'attachments', 'selection'].includes(kind))) nativeSpeech.lifecycleReady = false;
       if (!compatibility.unsupportedAssets.includes(compatAsset)) { compatibility.unsupportedAssets.push(compatAsset); log({ type: 'local-provider-ui-unsupported', asset: compatAsset }); }
       return response;
     }
@@ -524,10 +524,16 @@ const server = http.createServer(async (req, res) => {
       activeTurns: state.activeTurns + activePageTranslations + (selectionChat.active ? 1 : 0) + nativeWriter.active + databaseBuild.active + databaseWizard.service.active + calendarWrites.active + autofill.active + (speechBusy ? 1 : 0) + meetingSummaries.active + recordings.active + backgroundAgents.active + (settings.mediaTranscripts?.pending || 0) + (settings.mediaTranscripts?.ocr?.pending || 0) + (settings.mediaTranscripts?.ocr?.preparing ? 1 : 0) + (settings.collection?.service.active || 0), nativeWriter: { active: nativeWriter.active }, databaseWizard: { active: databaseWizard.service.active, available: databaseWizard.service.available }, calendarWrites: { active: calendarWrites.active, available: calendarWrites.available }, databaseBuild: { active: databaseBuild.active, available: databaseBuild.available }, autofill: { active: autofill.active, available: autofill.available }, collection: settings.collection?.status(), meetingSummaries: meetingSummaries.status(), meetingContexts: meetingBridge.contexts.length,
       compatibility, notion: workspace.status(), settings: settings.status(), speech: { ...settings.speech.status(), native: nativeSpeech.status() } }));
   }
-  else if (req.url === '/speech/check' && req.method === 'POST') {
-    const { isWorkspace, checkRenderer } = require('./compat/speech-check.cjs');
+  else if (['/speech/check', '/selection/check'].includes(req.url) && req.method === 'POST') {
+    const { isWorkspace, checkRenderer, checkSelectionRenderer } = require('./compat/speech-check.cjs');
     const pages = require('electron').webContents.getAllWebContents().filter(isWorkspace)
       .sort((a, b) => Number(b.isFocused()) - Number(a.isFocused())).slice(0, 3);
+    if (req.url === '/selection/check') {
+      const results = await Promise.all(pages.map(checkSelectionRenderer));
+      const state = results.includes('ready') ? 'ready' : results.find(value => value !== 'unavailable') || 'unavailable';
+      res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), state }));
+      return;
+    }
     const mode = settings.speech.inputMode;
     const verified = nativeSpeech.enabled && (await Promise.all(pages.map(page => checkRenderer(page, mode)))).some(Boolean);
     res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), ready: verified && mode === settings.speech.inputMode }));

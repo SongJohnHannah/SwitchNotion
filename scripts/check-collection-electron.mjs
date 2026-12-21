@@ -4,8 +4,10 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { run, workerEnvironment } = require('../src/collection/process.cjs');
 if (process.platform !== 'win32') throw Error('This harness uses the Windows reviewed Electron runtime; run the Mac app acceptance checklist on Apple Silicon.');
-const project = path.resolve(import.meta.dirname, '..'), runtime = path.join(project, '.notion-switch/runtime');
-const stage = path.join(project, '.notion-switch', 'collection-electron-qa-' + Date.now());
+const project = path.resolve(import.meta.dirname, '..');
+const root = process.env.NOTION_SWITCH_TEST_ROOT || path.join(project, '.notion-switch');
+const runtime = path.join(root, 'runtime');
+const stage = path.join(root, 'collection-electron-qa-' + Date.now());
 fs.mkdirSync(path.join(stage, 'resources'), { recursive: true });
 for (const item of fs.readdirSync(runtime, { withFileTypes: true })) {
   if (item.isFile()) { try { fs.linkSync(path.join(runtime, item.name), path.join(stage, item.name)); } catch { fs.copyFileSync(path.join(runtime, item.name), path.join(stage, item.name)); } }
@@ -81,6 +83,6 @@ for (const [name, text] of Object.entries(sources)) { const bytes = Buffer.from(
 const json = Buffer.from(JSON.stringify(header)), size = Math.ceil((4 + json.length) / 4) * 4, pickle = Buffer.alloc(4 + size);
 pickle.writeUInt32LE(size);pickle.writeUInt32LE(json.length,4);json.copy(pickle,8);const prefix=Buffer.alloc(8);prefix.writeUInt32LE(4);prefix.writeUInt32LE(pickle.length,4);
 fs.writeFileSync(path.join(stage,'resources/app.asar'),Buffer.concat([prefix,pickle,...content]));
-const env = workerEnvironment(path.join(project,'.notion-switch/collection/bin')); delete env.ELECTRON_RUN_AS_NODE;
+const env = workerEnvironment(path.join(root, 'collection/bin')); delete env.ELECTRON_RUN_AS_NODE;
 const result = await run(path.join(stage,'Notion.exe'), [], { env, timeout: 60000, detached: true });
 console.log(result.stdout.trim()); console.log('Electron QA artifacts: ' + stage);

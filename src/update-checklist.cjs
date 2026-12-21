@@ -46,17 +46,21 @@ function saveChecklist(root, report) {
   try { fs.renameSync(temporary, target); } finally { fs.rmSync(temporary, { force: true }); }
 }
 
+const selectionCheck = ['selection-popup', '选区「询问 AI」浮窗', '选中正文，点击「询问 AI」，确认输入框打开，关闭后原文不变。'];
 const diagnostics = [
-  ['startup', '原型进程和工作区窗口'], ['speed', '启动与加载速度'], ['disk', '运行副本文件一致性'], ['environment', 'Windows 环境'],
-  ['web', '当前工作区网页脚本'], ['recording', '原生录音、停止与尾句排空'],
+  ['startup', '原型进程和工作区窗口'], ['speed', '启动与加载速度'], ['disk', '运行副本文件一致性'], ['environment', process.platform === 'win32' ? 'Windows 环境' : 'Mac 环境'],
+  ['web', '当前工作区网页脚本'], selectionCheck, ['recording', '原生录音、停止与尾句排空'],
   ['python', '语音 Python 测试'], ['transcriber', '转写服务 Python 测试'],
   ['cpu', 'CPU 中英文与 WebM 转写'], ['gpu', 'GPU 转写、双语与尾句'],
   ['browser', '浏览器收集窗口'], ['electron', 'Electron 收集窗口'], ['ocr', '本机图片 OCR'],
   ['ai', '真实 AI 对话、工具和摘要'], ['page', 'Notion 测试页、数据库和视图']
 ];
 const scripts = {
-  '34706-c23f6c3ac2673b67.js': 'AI 入口 A', '34706-f5cbd3ff456fcca4.js': 'AI 入口 B',
+  '25894-458c95b804c22c85.js': '选区浮窗加载入口',
+  'AgentServiceWriterPopup-aaf40fa86d206e3b.js': '新版「询问 AI」浮窗',
+  '34706-bcecd15ad9314347.js': '当前 AI 入口', '51836-61b7c7a2a279666d.js': '模型思考菜单',
   '17048-6189e2c8d131bf68.js': '新版录音连接', '91814-6a158cabb5a25d49.js': '录音停止与排空',
+  '58970-2e76db2b48755a17.js': '新版录音停止与尾音编码',
   '17048-69be5ded543ba2a4.js': '录音连接', '17521-4487fca4b7b073b8.js': '音频传输',
   '51103-64bd938b93b1e7bf.js': '附件', '57590-c5d2b22f95efd06c.js': 'Autofill'
 };
@@ -74,7 +78,7 @@ function recordResult(row, state) {
 function beginChecklist(root, plan) {
   const previous = readChecklist(root);
   const report = { schema: 1, id: randomUUID(), target: plan.after, platform: process.platform,
-    rows: [...features, ...diagnostics].map(([id, name, scenario = '']) => {
+    rows: [...features, ...diagnostics].filter(([id]) => process.platform === 'win32' || !['gpu', 'electron'].includes(id)).map(([id, name, scenario = '']) => {
       const prior = previous?.rows.find(row => row.id === id);
       const row = { id, name, scenario, auto: 'pending', manual: prior?.manual === 'failed' ? 'failed' : 'pending' };
       if (prior?.passedAt) row.passedAt = prior.passedAt;
@@ -96,4 +100,4 @@ function markChecklist(root, { reportId, featureId, status }, last) {
   return report;
 }
 
-module.exports = { scripts, recordResult, testGroups, readChecklist, saveChecklist, beginChecklist, markChecklist };
+module.exports = { scripts, selectionCheck, recordResult, testGroups, readChecklist, saveChecklist, beginChecklist, markChecklist };

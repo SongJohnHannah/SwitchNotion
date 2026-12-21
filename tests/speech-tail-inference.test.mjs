@@ -9,7 +9,7 @@ import client from '../src/speech/client.cjs';
 
 test('real offline GPU preserves English and Chinese sentence endings through two consecutive stops',
   process.env.NOTION_SWITCH_TEST_GPU === '1' ? { timeout: 120000 } : { skip: 'Explicit local GPU fixture test' }, async () => {
-    const root = path.resolve('.notion-switch');
+    const root = path.resolve(process.env.NOTION_SWITCH_TEST_ROOT || '.notion-switch');
     const provider = new OperatorSessionClient({ root }); provider.retain();
     const blockId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', spaceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     try {
