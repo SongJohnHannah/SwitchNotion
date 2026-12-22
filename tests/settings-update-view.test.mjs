@@ -61,6 +61,11 @@ test('the checklist displays the running row and separates real-machine marks fr
   view('testing');
   assert.equal(table.children[0].dataset.state, 'running');
   assert.match($('update-checklist-progress').textContent, /正在检查会议录音/);
+  report.rows[1].auto = 'running';
+  view('testing');
+  assert.match($('update-checklist-progress').textContent, /并行检查.*会议录音.*AI 对话/);
+  report.rows[1].auto = 'partial';
+  view('testing');
   assert.match(table.children[1].children[1].children[0].textContent, /跳过/);
   assert.equal(table.children[0].children[2].children.length, 1, 'Do not mark the old runtime while tests are running');
   report.rows[0].auto = 'passed';

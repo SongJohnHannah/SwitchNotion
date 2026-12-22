@@ -5,6 +5,29 @@ import path from 'node:path';
 // The Windows GPU diagnostic schedules these separately after checking VRAM.
 export const gpuTests = ['speech-inference.test.mjs', 'speech-tail-inference.test.mjs', 'speech-bilingual-inference.test.mjs'];
 
+// A Node group already runs two test files at once. Leave room for the desktop.
+export function updateConcurrency(cpus = os.availableParallelism(), freeBytes = os.freemem()) {
+  return Math.max(1, Math.min(4, Math.floor(cpus / 2), Math.floor(freeBytes / (2 * 1024 ** 3))));
+}
+
+// Wait for started work even if a callback throws. The caller may close the log
+// or roll back the checkout as soon as this promise settles.
+export async function runChecks(tasks, limit = updateConcurrency()) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 4) throw RangeError('Invalid update concurrency');
+  const queue = tasks.values();
+  let stopped = false;
+  async function worker() {
+    for (const task of queue) {
+      if (stopped) return;
+      try { await task(); }
+      catch (error) { stopped = true; throw error; }
+    }
+  }
+  const results = await Promise.allSettled(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
 // Pick the OS and architecture before inspecting any platform-specific files.
 // Keep the launcher's isolated root, including installations with a custom root.
 export function updatePlatform(id = process.platform, arch = process.arch) {

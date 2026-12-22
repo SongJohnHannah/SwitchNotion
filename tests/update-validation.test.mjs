@@ -142,8 +142,13 @@ test('targeted renderer checks update only selection and recording and retain ma
   const live = { pid: 123, compatibility: { unsupportedAssets: [] }, speech: { native: {
     enabled: true, transportReady: true, lifecycleReady: true, drainTransportReady: true
   } } };
-  await validateRendererChecks({ root, report }, async flag => !flag ? live :
-    { pid: live.pid, ...(flag === 'selection' ? { state: 'ready' } : { ready: true }) });
+  const overlap = [];
+  await validateRendererChecks({ root, report }, async flag => {
+    if (!flag) return live;
+    overlap.push(selection.auto === 'running' && recording.auto === 'running');
+    return { pid: live.pid, ...(flag === 'selection' ? { state: 'ready' } : { ready: true }) };
+  });
+  assert.ok(overlap.some(Boolean));
   assert.equal(selection.manual, 'failed');
   for (const row of [selection, recording]) {
     assert.equal(row.auto, 'passed');

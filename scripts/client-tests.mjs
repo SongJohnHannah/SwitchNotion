@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import checklist from '../src/update-checklist.cjs';
-import { gpuTests } from './update-platform.mjs';
+import { gpuTests, runChecks, updateConcurrency } from './update-platform.mjs';
 
 export function testFiles(project) {
   const directory = path.join(project, 'tests');
@@ -43,7 +43,8 @@ export async function prepareTestAssets(project, fetchImpl = fetch, timeout = 20
   return missing.concat(pending.map(([name]) => name));
 }
 
-export async function runProjectTests({ project, root, timeoutMs = 3600000, perTestMs = 900000, spawnImpl = spawn, onGroup } = {}) {
+export async function runProjectTests({ project, root, timeoutMs = 3600000, perTestMs = 900000, spawnImpl = spawn, onGroup,
+  concurrency = updateConcurrency() } = {}) {
   const files = testFiles(project);
   if (!files.length) return { ok: false, missing: true };
   fs.mkdirSync(root, { recursive: true });
@@ -59,18 +60,21 @@ export async function runProjectTests({ project, root, timeoutMs = 3600000, perT
   const deadline = Date.now() + timeoutMs;
   const groups = onGroup ? checklist.testGroups(files.filter(file => !gpuTests.includes(path.basename(file)))) :
     [{ id: 'all', name: 'All tests', files }];
-  let ok = true, lastCode = 0;
+  let ok = true, lastCode = 0, timedOut = false;
   try {
     if (onGroup) {
       const missing = await prepareTestAssets(project, fetch, Math.max(1, Math.min(20000, deadline - Date.now())));
       if (missing.length) fs.writeSync(descriptor, '未取得已核对的公开脚本样本 · ' + missing.join('、') + '\n');
     }
-    for (const group of groups) {
-      if (!group.files.length) { onGroup?.(group.id, { auto: 'skipped' }); continue; }
-      if (Date.now() >= deadline) return { ok: false, timedOut: true, log };
-      fs.writeSync(descriptor, `\n--- ${group.name} ---\n`);
+    // Start packaging and launcher checks early so they overlap shorter groups.
+    const priority = { updates: 3, desktop: 2, meeting: 1 };
+    groups.sort((a, b) => (priority[b.id] || 0) - (priority[a.id] || 0));
+    await runChecks(groups.map(group => async () => {
+      if (!group.files.length) { onGroup?.(group.id, { auto: 'skipped' }); return; }
+      if (timedOut || Date.now() >= deadline) { timedOut = true; return; }
       onGroup?.(group.id, { auto: 'running' });
-      const outcome = await runGroup(group.files, { project, env, descriptor, perTestMs, deadline, spawnImpl });
+      const options = { project, env, descriptor, perTestMs, deadline, spawnImpl };
+      const outcome = await loggedGroup(group, options, root, concurrency > 1 && groups.length > 1);
       const { passed, failed } = outcome.counts;
       const skipped = Math.max(0, outcome.counts.skipped - outcome.notApplicable);
       const otherPlatform = process.platform === 'win32' ? 'Mac' : 'Windows';
@@ -80,11 +84,40 @@ export async function runProjectTests({ project, root, timeoutMs = 3600000, perT
       onGroup?.(group.id, { auto, passed, failed, skipped, notApplicable: outcome.notApplicable, timedOut: !!outcome.timedOut,
         detail: outcome.timedOut ? '测试超时' : outcome.ok ? detail :
           (outcome.failures.join('、') || group.name) + ' · 见 client-update-tests.log' });
-      if (outcome.timedOut) return { ok: false, timedOut: true, log };
+      if (outcome.timedOut) timedOut = true;
       if (!outcome.ok) { ok = false; lastCode = outcome.code; }
-    }
+    }), concurrency);
+    if (timedOut) return { ok: false, timedOut: true, log };
     return { ok, code: lastCode, log };
   } finally { fs.closeSync(descriptor); }
+}
+
+// Keep each group's stdout and stderr together without buffering an entire test
+// run in memory. Append complete TAP sections in completion order.
+async function loggedGroup(group, options, root, parallel) {
+  const header = `\n--- ${group.name} ---\n`;
+  if (!parallel) {
+    fs.writeSync(options.descriptor, header);
+    return runGroup(group.files, options);
+  }
+  const file = path.join(root, 'client-tests-' + randomUUID() + '.log');
+  const descriptor = fs.openSync(file, 'wx+', 0o600);
+  try {
+    return await runGroup(group.files, { ...options, descriptor });
+  } finally {
+    try {
+      fs.writeSync(options.descriptor, header);
+      const buffer = Buffer.allocUnsafe(65536);
+      let offset = 0, size;
+      while ((size = fs.readSync(descriptor, buffer, 0, buffer.length, offset))) {
+        fs.writeSync(options.descriptor, buffer, 0, size);
+        offset += size;
+      }
+    } finally {
+      fs.closeSync(descriptor);
+      fs.rmSync(file, { force: true, maxRetries: 3 });
+    }
+  }
 }
 
 async function runGroup(files, { project, env, descriptor, perTestMs, deadline, spawnImpl }) {

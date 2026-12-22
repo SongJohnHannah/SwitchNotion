@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { updatePlatform, speechPaths, transcriberPython, browserPaths, gpuTests } from './update-platform.mjs';
+import { updatePlatform, speechPaths, transcriberPython, browserPaths, gpuTests, runChecks } from './update-platform.mjs';
 import desktop from '../src/platform/index.cjs';
 import { inspectInstallation } from './desktop-compat.mjs';
 import path from 'node:path';
@@ -244,12 +244,14 @@ export async function validateRendererChecks({ root, report }, read = probe => s
   const [id, name, scenario] = checklist.selectionCheck;
   if (!report.rows.some(row => row.id === id)) report.rows.splice(report.rows.findIndex(row => row.id === 'recording'), 0,
     { id, name, scenario, auto: 'pending', manual: 'pending' });
-  await check(id, () => probeSelection(read), '无法读取客户端的选区浮窗状态');
   let live;
-  await check('recording', async () => {
-    live = await waitForRenderer(() => probeRenderer(read));
-    return recordingResult(live);
-  }, '无法读取原型录音状态');
+  await runChecks([
+    () => check(id, () => probeSelection(read), '无法读取客户端的选区浮窗状态'),
+    () => check('recording', async () => {
+      live = await waitForRenderer(() => probeRenderer(read));
+      return recordingResult(live);
+    }, '无法读取原型录音状态')
+  ], 2);
   return live;
 }
 
@@ -264,8 +266,8 @@ export function speedResult(timing) {
   return ms(timing.contentMs) ? detail : { auto: 'partial', detail };
 }
 
-// Check the live renderer last. Recording chunks are loaded lazily after startup.
-export async function validateDesktop({ project, root, report }) {
+// Once startup is checked, poll the live workspace while independent checks run.
+export async function validateDesktop({ project, root, report }, extraChecks = []) {
   const check = runner(root, report);
   const { win } = updatePlatform();
   if (!report.rows.some(row => row.id === 'speed')) {
@@ -278,11 +280,11 @@ export async function validateDesktop({ project, root, report }) {
     assert.ok(!saved.pendingValidation && live.windows.some(w => !w.destroyed && !w.quickSearch));
     return saved.version + ' · 进程和工作区就绪';
   }, '进程、工作区窗口或启动确认未通过');
-  await check('disk', async () => {
+  const disk = () => check('disk', async () => {
     const result = await checkAiRuntime({ projectDirectory: project, root });
     return result.ok ? result.identical + ' 个文件一致' : fail('运行副本与源码不同，请重新启动');
   });
-  await check('environment', async () => {
+  const environment = () => check('environment', async () => {
     if (!win) {
       const platform = desktop.createDesktopPlatform();
       const installation = platform.discoverInstallation(root);
@@ -296,13 +298,19 @@ export async function validateDesktop({ project, root, report }) {
     if (issues.length) return { auto: result.ok ? 'partial' : 'failed', detail: issues.map(item => item.id).join('、') };
     return result.checks.length + ' 项通过';
   });
-  for (const [asset, name] of Object.entries(checklist.scripts)) {
+  const replays = Object.entries(checklist.scripts).map(([asset, name]) => {
     if (!report.rows.some(row => row.id === asset)) report.rows.push({ id: asset, name: '脚本回放 · ' + name, auto: 'pending', manual: 'pending' });
-    await check(asset, () => replay(project, asset), asset + ' 接入校验失败');
-  }
-  const live = await validateRendererChecks({ root, report });
-  await check('web', () => {
-    if (!live) return fail('无法读取工作区脚本状态');
+    return () => check(asset, () => replay(project, asset), asset + ' 接入校验失败');
+  });
+  await runChecks([() => validateWorkspace(root, report, check), ...extraChecks, disk, environment, ...replays]);
+}
+
+async function validateWorkspace(root, report, check) {
+  await validateRendererChecks({ root, report });
+  let live;
+  await check('web', async () => {
+    // The popup may finish loading scripts after the speech probe returns.
+    live = await status(root);
     const { unsupportedAssets, adaptedAssets } = live.compatibility;
     if (unsupportedAssets.length) return fail('未适配 · ' + unsupportedAssets.slice(0, 10).join('、'));
     return adaptedAssets.length ? '已接入 ' + adaptedAssets.length + ' 个已加载脚本' : skip('尚未加载工作区脚本');
@@ -381,12 +389,10 @@ export async function checkCollectionBrowser(project, root, {
   return '隔离窗口检查通过';
 }
 
-export async function validateUpdate({ project, root, report, external }) {
-  const check = runner(root, report);
-  const platform = updatePlatform(), { win } = platform;
-  if (win) await check('gpu', () => checkGpu(project, root), 'GPU 实测失败，请检查驱动、语音模型和显存');
+// GPU inference, interpreter setup and CPU inference share the speech environment.
+async function validateSpeech(project, root, platform, check) {
+  if (platform.win) await check('gpu', () => checkGpu(project, root), 'GPU 实测失败，请检查驱动、语音模型和显存');
   await check('python', progress => checkSpeechPython(project, root, { progress }));
-  await check('transcriber', () => checkTranscriber(project));
   await check('cpu', async () => {
     const { python, model } = speechPaths(root, platform);
     if (!fs.existsSync(python)) return skip('未安装本机语音 Python');
@@ -396,21 +402,33 @@ export async function validateUpdate({ project, root, report, external }) {
     await command(project, python, ['-B', '-X', 'utf8', '-c', cpuTest, model], { ...localEnv(), HF_HUB_OFFLINE: '1' });
     return '三个样本首尾内容通过';
   });
-  await check('browser', progress => checkCollectionBrowser(project, root, { progress }), '浏览器收集窗口检查失败，请检查 Chrome 或 Edge 和 Playwright Core');
-  if (win) await check('electron', async () => {
+}
+
+export async function validateUpdate({ project, root, report, external }) {
+  const check = runner(root, report);
+  const platform = updatePlatform();
+  const electron = () => check('electron', async () => {
     const file = path.join(project, 'scripts/check-collection-electron.mjs');
     if (!fs.existsSync(file)) return skip('当前安装无此测试环境');
     await command(project, process.execPath, [file], { ...localEnv(), NOTION_SWITCH_TEST_ROOT: root });
     return '隔离窗口检查通过';
   });
-  await check('ocr', async () => {
+  const image = () => check('ocr', async () => {
     const file = path.join(project, 'tests/fixtures/update-ocr.png');
     if (!fs.existsSync(file)) return skip('缺少 OCR 测试样本');
     const result = await new ocr.NativeOcr({ root }).parse(fs.readFileSync(file), 'fixture.png', 'image/png', { signal: AbortSignal.timeout(90000) });
     assert.match(result.pages[0].text.replace(/\s/g, ''), /NOTIONTEST748/i);
     return '图片文字核对通过';
   });
-  await check('ai', () => ['both', 'ai'].includes(external) ? checkModels(root) : skip('本次未勾选'), '模型响应、工具续答或摘要事实核对未通过');
-  await check('page', () => ['both', 'page'].includes(external) ? checkTestPage(root) : skip('本次未勾选'), '请检查连接、唯一测试父页及写入结果');
-  await validateDesktop({ project, root, report });
+  await validateDesktop({ project, root, report }, [
+    () => validateSpeech(project, root, platform, check),
+    () => check('browser', progress => checkCollectionBrowser(project, root, { progress }), '浏览器收集窗口检查失败，请检查 Chrome 或 Edge 和 Playwright Core'),
+    () => check('transcriber', () => checkTranscriber(project)),
+    ...(platform.win ? [electron] : []),
+    image,
+    async () => {
+      await check('ai', () => ['both', 'ai'].includes(external) ? checkModels(root) : skip('本次未勾选'), '模型响应、工具续答或摘要事实核对未通过');
+      await check('page', () => ['both', 'page'].includes(external) ? checkTestPage(root) : skip('本次未勾选'), '请检查连接、唯一测试父页及写入结果');
+    }
+  ]);
 }

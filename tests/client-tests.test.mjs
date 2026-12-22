@@ -54,16 +54,44 @@ test('a project without tests is reported instead of silently passing an update'
   assert.equal(result.ok, false);
 });
 
-test('the live checklist reports ordered groups separately and keeps running after a failure', async t => {
+test('the live checklist runs bounded parallel groups, isolates logs and keeps running after a failure', async t => {
   const f = project(t, "import test from 'node:test'; test('fallback', () => {});\n");
   fs.writeFileSync(path.join(f.directory, 'tests', 'provider.test.mjs'), "import test from 'node:test'; test('bad', () => { throw Error('fixture failure'); });\n");
   fs.writeFileSync(path.join(f.directory, 'tests', 'meeting-summary.test.mjs'), "import test from 'node:test'; test('ok', () => {}); test.skip('physical microphone', () => {});\n");
   const events = [];
-  const result = await runProjectTests({ project: f.directory, root: f.root, onGroup: (id, state) => events.push([id, state]) });
+  const result = await runProjectTests({ project: f.directory, root: f.root, concurrency: 2, onGroup: (id, state) => events.push([id, state]) });
   assert.equal(result.ok, false);
-  assert.deepEqual(events.filter(([id]) => ['chat', 'meeting', 'other'].includes(id)).map(([id, state]) => [id, state.auto]),
-    [['chat', 'running'], ['chat', 'failed'], ['meeting', 'running'], ['meeting', 'partial'], ['other', 'running'], ['other', 'passed']]);
+  let active = 0, peak = 0;
+  for (const [, state] of events) {
+    if (state.auto === 'skipped') continue;
+    active += state.auto === 'running' ? 1 : -1;
+    peak = Math.max(peak, active);
+  }
+  assert.equal(peak, 2);
+  assert.equal(active, 0);
+  for (const [id, end] of [['chat', 'failed'], ['meeting', 'partial'], ['other', 'passed']])
+    assert.deepEqual(events.filter(([key]) => key === id).map(([, state]) => state.auto), ['running', end]);
+  const sections = fs.readFileSync(result.log, 'utf8').split(/^--- /m).slice(1);
+  assert.equal(sections.length, 3);
+  for (const [group, marker] of [['AI 对话', 'fixture failure'], ['会议录音', 'physical microphone'], ['其他自动回归', 'fallback']]) {
+    const section = sections.find(value => value.startsWith(group));
+    assert.ok(section.includes(marker));
+    assert.equal(section.match(/TAP version/g).length, 1);
+  }
   assert.equal(events.find(([id, state]) => id === 'meeting' && state.auto === 'partial')[1].skipped, 1);
+});
+
+test('parallel timeout waits for every active group and does not start queued tests', async t => {
+  const slow = "import test from 'node:test'; test('slow', () => new Promise(r => setTimeout(r, 60000)))";
+  const { directory, root } = project(t, slow);
+  for (const name of ['provider', 'meeting-summary']) fs.writeFileSync(path.join(directory, 'tests', name + '.test.mjs'), slow);
+  const events = [];
+  const result = await runProjectTests({ project: directory, root, concurrency: 2, timeoutMs: 1400,
+    onGroup: (id, state) => { if (state.auto !== 'skipped') events.push([id, state]); } });
+  assert.equal(result.timedOut, true);
+  const started = events.filter(([, state]) => state.auto === 'running').map(([id]) => id);
+  assert.equal(started.length, 2);
+  assert.deepEqual(events.filter(([, state]) => state.timedOut).map(([id]) => id).sort(), started.sort());
 });
 
 test('update fetches missing fixtures before discovery and never caches a changed or unavailable script', async t => {

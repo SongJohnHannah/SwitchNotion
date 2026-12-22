@@ -523,8 +523,9 @@ function renderUpdateChecklist({ report, last, active }) {
   const count = state => rows.filter(row => row.auto === state).length;
   progress.value = Math.round(100 * automatic / rows.length);
   const platform = visibleReport.platform === 'darwin' ? 'Mac' : 'Windows';
-  const running = rows.find(row => row.auto === 'running');
-  summary.textContent = `${platform} · ${target.slice(0, 7)} · 自动已处理 ${automatic}/${rows.length} · 实机已验收 ${done}/${manual.length}${failed ? ` · ${failed} 项失败` : ''}${running ? ` · 正在检查${running.name}` : ''}`;
+  const running = rows.filter(row => row.auto === 'running').map(row => row.name);
+  summary.textContent = `${platform} · ${target.slice(0, 7)} · 自动已处理 ${automatic}/${rows.length} · 实机已验收 ${done}/${manual.length}${failed ? ` · ${failed} 项失败` : ''}`;
+  if (running.length) summary.textContent += ' · ' + (running.length > 1 ? '并行检查 ' : '正在检查') + running.join('、');
   summary.textContent += ' · 自动通过 ' + count('passed') + ' · 等待资源 ' + count('waiting') + ' · 跳过或部分通过 ' + (count('skipped') + count('partial'));
   const focused = document.activeElement?.dataset?.checklistKey;
   tbody.replaceChildren(...rows.map(row => {

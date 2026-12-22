@@ -1,6 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { browserPaths, speechPaths, transcriberPython, updatePlatform } from '../scripts/update-platform.mjs';
+import { browserPaths, speechPaths, transcriberPython, updatePlatform, runChecks, updateConcurrency } from '../scripts/update-platform.mjs';
+
+test('update concurrency stays within CPU and memory limits without disabling checks', async () => {
+  const gb = 1024 ** 3;
+  assert.equal(updateConcurrency(1, gb / 2), 1);
+  assert.equal(updateConcurrency(4, 16 * gb), 2);
+  assert.equal(updateConcurrency(16, 6 * gb), 3);
+  assert.equal(updateConcurrency(32, 32 * gb), 4);
+  await assert.rejects(runChecks([() => {}], 0), RangeError);
+});
+
+test('an update worker failure waits for started work before releasing the checkout', async () => {
+  const events = [];
+  await assert.rejects(runChecks([
+    async () => { await Promise.resolve(); throw Error('save failed'); },
+    async () => { events.push('start'); await new Promise(setImmediate); events.push('done'); },
+    () => events.push('queued')
+  ], 2), /save failed/);
+  assert.deepEqual(events, ['start', 'done']);
+});
 
 test('unsupported systems and architectures stop before any path lookup', () => {
   for (const args of [['linux', 'x64'], ['darwin', 'x64'], ['win32', 'ia32']])
