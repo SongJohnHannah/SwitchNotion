@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { browserPaths, speechPaths, updatePlatform } from '../scripts/update-platform.mjs';
+import { browserPaths, speechPaths, transcriberPython, updatePlatform } from '../scripts/update-platform.mjs';
 
 test('unsupported systems and architectures stop before any path lookup', () => {
   for (const args of [['linux', 'x64'], ['darwin', 'x64'], ['win32', 'ia32']])
@@ -8,6 +8,14 @@ test('unsupported systems and architectures stop before any path lookup', () => 
 });
 
 for (const [id, arch, root] of [['darwin', 'arm64', '/Users/example/Custom Root'], ['win32', 'x64', 'D:\\Custom Root']]) {
+  test(id + ' transcriber tests prefer the configured interpreter, then the project venv', () => {
+    const platform = updatePlatform(id, arch);
+    const local = platform.paths.join(root, '.notion-switch/transcriber-tests', platform.win ? 'Scripts/python.exe' : 'bin/python3');
+    const io = { existsSync: file => file === local };
+    assert.equal(transcriberPython(root, platform, { TRANSCRIBER_PYTHON: 'custom' }, io), 'custom');
+    assert.equal(transcriberPython(root, platform, {}, io), local);
+    assert.equal(transcriberPython(root, platform, {}, { existsSync: () => false }), platform.win ? 'python.exe' : 'python3');
+  });
   test(id + ' update resolves only its own speech runtime, browser and Playwright', () => {
     const platform = updatePlatform(id, arch), seen = [];
     const io = {

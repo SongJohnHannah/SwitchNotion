@@ -34,8 +34,7 @@ function run(executable, args, { env, signal, spawnImpl = spawn, onProgress } = 
     child.once('close', code => code === 0 ? resolve() : reject(Error('本机语音组件准备失败，请检查网络后重新准备；已下载的缓存会保留。')));
   });
 }
-async function install({ root, platform = createSpeechPlatform(), onProgress = () => {}, signal,
-  downloadImpl = download, runImpl = run, discoverImpl = discover } = {}) {
+async function preparePython({ root, platform, onProgress, signal, downloadImpl = download, runImpl, pythonOnly }) {
   platform.requireSupported();
   const directory = path.resolve(root, 'speech'), selected = UV[platform.profile.platform];
   if (!path.isAbsolute(root) || !selected) throw Error('本机语音安装目录无效。');
@@ -68,12 +67,25 @@ async function install({ root, platform = createSpeechPlatform(), onProgress = (
   phase('正在项目本地目录准备独立 Python 3.11 环境…');
   const venv = path.join(directory, 'python'), python = path.join(venv, platform.profile.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python3');
   await runImpl(uv, ['--no-config', 'venv', '--no-project', '--managed-python', '--python', '3.11', '--allow-existing', venv], { env, signal });
-  if (platform.profile.platform === 'win32') {
+  if (!pythonOnly && platform.profile.platform === 'win32') {
     try { await runImpl(python, ['-c', 'import ctypes; d=ctypes.WinDLL("nvcuda.dll"); assert d.cuInit(0)==0'], { env, signal }); }
     catch { throw Error('本机未检测到可用的 NVIDIA CUDA 驱动，请安装驱动后再准备语音。'); }
   }
   phase('正在下载 faster-whisper 和本地依赖，首次准备需要联网…');
   await runImpl(uv, ['--no-config', 'pip', 'install', '--python', python, '--only-binary=:all:', '-r', path.join(__dirname, 'requirements.txt')], { env, signal });
+  return { python, uv, env };
+}
+
+async function installPython({ root, platform = createSpeechPlatform(), onProgress = () => {}, signal,
+  downloadImpl, runImpl = run } = {}) {
+  const { python } = await preparePython({ root, platform, onProgress, signal, downloadImpl, runImpl, pythonOnly: true });
+  return python;
+}
+
+async function install({ root, platform = createSpeechPlatform(), onProgress = () => {}, signal,
+  downloadImpl, runImpl = run, discoverImpl = discover } = {}) {
+  const { python, uv, env } = await preparePython({ root, platform, onProgress, signal, downloadImpl, runImpl });
+  const phase = message => onProgress({ message });
   const model = models[platform.profile.model];
   const modelMessage = `正在下载或续传 ${model.name} 中英文模型（约 ${model.size}）…`;
   phase(modelMessage);
@@ -87,4 +99,4 @@ async function install({ root, platform = createSpeechPlatform(), onProgress = (
     'nvidia-cublas-cu12==12.8.4.1', 'nvidia-cudnn-cu12==9.10.2.21', 'nvidia-cuda-runtime-cu12==12.8.90'], { env, signal });
   return discoverImpl(root, { platform });
 }
-module.exports = { install, run, UV };
+module.exports = { install, installPython, run, UV };

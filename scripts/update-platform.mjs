@@ -17,7 +17,8 @@ export function speechPaths(root, platform = updatePlatform(), io = fs) {
   const { win, paths } = platform;
   if (win) {
     const base = paths.join(root, 'windows-gpu-operator', 'resources', 'speech');
-    return { python: paths.join(base, 'python', 'python.exe'), model: paths.join(base, 'model') };
+    const candidates = [paths.join(base, 'python', 'python.exe'), paths.join(root, 'speech/python/Scripts/python.exe')];
+    return { python: candidates.find(file => io.existsSync(file)) || candidates[0], candidates, model: paths.join(base, 'model') };
   }
   const base = paths.join(root, 'speech');
   let model = 'medium';
@@ -26,7 +27,14 @@ export function speechPaths(root, platform = updatePlatform(), io = fs) {
     if (config.model === 'large-v3-turbo') model = config.model;
   } catch {}
   const candidates = ['python/bin/python3', 'venv/bin/python3'].map(name => paths.join(base, name));
-  return { python: candidates.find(file => io.existsSync(file)) || candidates[0], model: paths.join(base, 'faster-whisper-' + model) };
+  return { python: candidates.find(file => io.existsSync(file)) || candidates[0], candidates, model: paths.join(base, 'faster-whisper-' + model) };
+}
+
+export function transcriberPython(project, platform = updatePlatform(), env = process.env, io = fs) {
+  if (env.TRANSCRIBER_PYTHON) return env.TRANSCRIBER_PYTHON;
+  const { win, paths } = platform;
+  const local = paths.join(project, '.notion-switch', 'transcriber-tests', win ? 'Scripts/python.exe' : 'bin/python3');
+  return io.existsSync(local) ? local : win ? 'python.exe' : 'python3';
 }
 
 export function browserPaths(project, platform = updatePlatform(), env = process.env, io = fs, home = os.homedir()) {

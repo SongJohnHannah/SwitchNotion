@@ -59,16 +59,16 @@ test('both original viewFill UI branches capture their own effective query and c
     } } };
     const context = vm.createContext({ setTimeout, clearTimeout, Date, Symbol, Map,
       // No visible rows have loaded yet. The complete scoped query still has two.
-      p: () => [], I: () => [], u: () => true, n: () => ({ C0E: 'workflow' }),
+      p: () => [], A: () => [], u: () => true, n: () => ({ C0E: 'workflow' }),
       r: id => {
-        if (id === 218744) return { default: { checkGate: () => fair } };
+        if (id === 211589) return { default: { checkGate: () => fair } };
         if (id === 418819) return { S: { initializeStatus: (id, count) => queued.push({ id, count }), updateStatus: (id, counts) => updates.push({ id, counts }) } };
         if (id === 599231) return { YH() {} };
         if (id === 436555) return { D6: value => assert.fail('Unexpected native toast: ' + value.label) };
         assert.fail('Unexpected native dependency: ' + id);
       }
     });
-    const begin = source.indexOf('async function b(e)'), end = source.indexOf('async function k(e)', begin);
+    const begin = source.indexOf('async function b(e)'), end = source.indexOf('async function I(e)', begin);
     vm.runInContext(source.slice(begin, end), context);
     const at = source.indexOf('async function S(e)'), until = source.indexOf('function _(e)', at);
     const run = vm.runInContext('(' + source.slice(at, until) + ')', context);
@@ -112,7 +112,7 @@ test('reviewed native UI → actual route → scoped fill → native progress an
   let audioPreparation = 0;
   const result = await adaptResponse(new Response(fs.readFileSync(publicSample, 'utf8')), assetName, { prepare: () => { audioPreparation++; } });
   assert.deepEqual(result.kinds, ['autofill']); assert.equal(result.automatic.length, 0); assert.equal(audioPreparation, 0);
-  const source = await result.response.text(), begin = source.indexOf('async function b(e)'), end = source.indexOf('async function k(e)', begin);
+  const source = await result.response.text(), begin = source.indexOf('async function b(e)'), end = source.indexOf('async function I(e)', begin);
   const updates = [], records = new Map(), environment = { currentUser: { id: f.ids.user }, api: { async callCellCompatibleApi(options) {
     const response = await f.call(options.eventName, options.data, options.headers || {}), data = await response.json();
     if (!response.ok) return { type: 'failed', error: data };

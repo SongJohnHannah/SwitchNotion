@@ -58,11 +58,11 @@ const diagnostics = [
 const scripts = {
   '25894-458c95b804c22c85.js': '选区浮窗加载入口',
   'AgentServiceWriterPopup-aaf40fa86d206e3b.js': '新版「询问 AI」浮窗',
-  '34706-bcecd15ad9314347.js': '当前 AI 入口', '51836-61b7c7a2a279666d.js': '模型思考菜单',
+  '34706-0cd6660caba66271.js': '当前 AI 入口', '51836-61b7c7a2a279666d.js': '模型思考菜单',
   '17048-6189e2c8d131bf68.js': '新版录音连接', '91814-6a158cabb5a25d49.js': '录音停止与排空',
-  '58970-2e76db2b48755a17.js': '新版录音停止与尾音编码',
+  '58970-b6c8f9935145739b.js': '新版录音停止与尾音编码',
   '17048-69be5ded543ba2a4.js': '录音连接', '17521-4487fca4b7b073b8.js': '音频传输',
-  '51103-64bd938b93b1e7bf.js': '附件', '57590-c5d2b22f95efd06c.js': 'Autofill'
+  '51103-b1e55e6b50ab9728.js': '附件', '57590-8f11c85b3ae9f064.js': 'Autofill'
 };
 for (const [asset, name] of Object.entries(scripts)) diagnostics.push([asset, '脚本回放 · ' + name]);
 

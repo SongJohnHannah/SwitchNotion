@@ -5,6 +5,11 @@ const { spawn } = require('node:child_process');
 const { createDesktopPlatform } = require('./platform/index.cjs');
 const { ClientUpdate } = require('./client-update.cjs');
 const checklist = require('./update-checklist.cjs');
+function upgradeVersion({ compatible, available, held, originalVersion, prototypeVersion }) {
+  if (!compatible || !available || held) return;
+  if (![originalVersion, prototypeVersion].every(version => /^\d+\.\d+\.\d+$/.test(version))) return;
+  if (originalVersion.localeCompare(prototypeVersion, 'en', { numeric: true }) > 0) return originalVersion;
+}
 class UpdateService {
   constructor({ root, projectDirectory = process.env.NOTION_SWITCH_PROJECT || path.resolve(root, '..'), platform = createDesktopPlatform(), isBusy = () => false, getCompatibility = () => ({}), onRestart = () => {}, spawnImpl = spawn, load, clientUpdates } = {}) {
     this.platform = platform;
@@ -54,6 +59,7 @@ class UpdateService {
       if (action === 'update.status') {
         const value = module.updateStatus({ root: this.root, platform: this.platform }), ui = this.getCompatibility();
         const client = await this.clientUpdates.status(); client.needsRestart = await this.needsClientRestart(module);
+        client.upgradeVersion = upgradeVersion(value);
         return { ok: true, result: { ...value, client, openOnStartup: process.env.NOTION_SWITCH_UPDATE_VIEW === '1', clientCompatible: !ui.unsupportedAssets?.length,
           automaticCompatibility: { enabled: true, checked: new Set([...(ui.adaptedAssets || []), ...(ui.unsupportedAssets || [])]).size,
             passed: ui.adaptedAssets?.length || 0, adapted: ui.automaticAssets?.length || 0, blocked: ui.unsupportedAssets?.length || 0 },
@@ -81,23 +87,39 @@ class UpdateService {
     if (this.validationActive() || this.isBusy()) throw Error('录音、AI 或其他任务正在进行，请结束后再更新。');
     this.updating = true;
     try {
-      let plan;
+      let plan, target;
+      // A broken or missing official installation must not prevent adapter repairs.
+      try {
+        const module = await this.load();
+        target = upgradeVersion(module.updateStatus({ root: this.root, platform: this.platform }));
+      } catch {}
       try { plan = await this.clientUpdates.prepare(); }
       catch (error) {
-        if (error.code !== 'LOCAL_CHANGES') throw error;
-        plan = { before: error.head, after: error.head, local: true };
+        if (error.code === 'LOCAL_CHANGES' || target && error.code === 'FETCH_FAILED') {
+          plan = { before: error.head, after: error.head, local: true };
+        } else if (target && (await this.clientUpdates.status()).supported === false) {
+          // Standalone packages have no Git checkout or source test suite.
+          if (this.isBusy()) throw Error('录音或其他任务正在进行，请结束后再更新。');
+          await this.startWorker('update');
+          this.onRestart();
+          return { ok: true, result: { message: '当前安装无法拉取代码，正在将原型升级至 ' + target + '。' } };
+        } else throw error;
       }
       const revisions = [plan.before, plan.after];
-      if (options.ai || options.page) revisions.push(options.ai && options.page ? 'both' : options.ai ? 'ai' : 'page');
-      if (plan.local || !plan.available && !await this.needsClientRestart()) {
-        const message = plan.local ? '保留本地改动，未拉取代码，正在检测当前版本。' : '代码已是最新，正在检测当前版本。';
+      const probes = options.ai && options.page ? 'both' : options.ai ? 'ai' : options.page ? 'page' : '';
+      if (probes || target) revisions.push(probes);
+      if (target) revisions.push(target);
+      const checkOnly = plan.local || !plan.available && !await this.needsClientRestart();
+      if (this.isBusy()) throw Error('请先结束正在进行的录音或任务，再点击更新。');
+      if (checkOnly) {
+        const message = (plan.local ? '保留本地代码，未拉取更新。' : '代码已是最新。') +
+          (target ? '测试通过后将原型升级至 ' + target + ' 并重启。' : '正在检测当前版本。');
         this.clientUpdates.save('testing', message, plan, 0);
         await this.startWorker(plan.local ? 'client-local' : 'client-check', revisions);
         return { ok: true, result: { message } };
       }
-      if (this.isBusy()) throw Error('更新已下载，请先结束正在进行的录音或任务，再点击更新。');
       await this.startWorker('client-live', revisions);
-      return { ok: true, result: { message: '更新已下载。请查看功能检查进度，自动测试通过后会重启。' } };
+      return { ok: true, result: { message: target ? '测试通过后将同时更新代码并将原型升级至 ' + target + '。' : '更新已下载。请查看功能检查进度，自动测试通过后会重启。' } };
     } catch (error) {
       this.updating = false; this.clientUpdates.save('blocked', error.message); throw error;
     }
@@ -114,7 +136,7 @@ class UpdateService {
         env: { ...process.env, NOTION_SWITCH_ROOT: this.root, NOTION_SWITCH_PROJECT: this.projectDirectory },
         windowsHide: true, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
       let done = false;
-      const live = mode === 'client-live';
+      const live = mode === 'client-live' || (mode === 'client-check' || mode === 'client-local') && !!revisions[3];
       const finish = ok => {
         if (done) return;
         done = true; clearTimeout(timer);

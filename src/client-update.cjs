@@ -42,7 +42,7 @@ class ClientUpdate {
     const last = this.last();
     try {
       const { head } = await this.inspect();
-      return { supported: true, revision: head.slice(0, 7), message: '点击更新会下载最新代码并运行测试，完成后自动重启。', last };
+      return { supported: true, revision: head.slice(0, 7), message: '点击更新会检查最新代码并运行测试，有更新时自动重启。', last };
     } catch (error) { return { supported: false, message: error.message, last }; }
   }
   async prepare() {
@@ -54,7 +54,7 @@ class ClientUpdate {
     for (const source of remotes) {
       try { await this.run(['fetch', '--no-tags', source, 'main:refs/remotes/origin/main'], 25000); fetched = true; break; } catch {}
     }
-    if (!fetched) throw Error('无法下载 Switch Notion 更新，请检查网络和 GitHub 登录后重试；当前代码未更改。');
+    if (!fetched) throw Object.assign(Error('无法下载 Switch Notion 更新，请检查网络和 GitHub 登录后重试；当前代码未更改。'), { code: 'FETCH_FAILED', head: before });
     const after = await this.run(['rev-parse', '--verify', 'refs/remotes/origin/main']);
     if (!revision(after)) throw Error('远程代码版本无效，未应用更新。');
     let common = before;

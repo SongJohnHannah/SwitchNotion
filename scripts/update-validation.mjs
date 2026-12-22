@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { updatePlatform, speechPaths, browserPaths, gpuTests } from './update-platform.mjs';
+import { updatePlatform, speechPaths, transcriberPython, browserPaths, gpuTests } from './update-platform.mjs';
 import desktop from '../src/platform/index.cjs';
 import { inspectInstallation } from './desktop-compat.mjs';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import checklist from '../src/update-checklist.cjs';
 import capacity from '../src/speech/gpu-capacity.cjs';
+import speechInstaller from '../src/speech/install.cjs';
 import compatibility from '../src/compat/response.cjs';
 import { popupAsset, loaderAsset } from '../src/compat/selection-chat.cjs';
 import ocr from '../src/native-ocr.cjs';
@@ -78,7 +79,7 @@ function runner(root, report) {
     };
     save({ auto: 'running', detail: '' });
     let result;
-    try { result = await check(); } catch { result = fail(error); }
+    try { result = await check(detail => save({ auto: 'running', detail })); } catch { result = fail(error); }
     save(typeof result === 'string' ? { auto: 'passed', detail: result } : result);
   };
 }
@@ -121,6 +122,56 @@ async function pythonSuite(cwd, python) {
   const detail = [(count - skipped) + ' 项通过', windowsOnly && windowsOnly + ' 项仅适用于 Windows',
     skipped > windowsOnly && (skipped - windowsOnly) + ' 项跳过'].filter(Boolean).join(' · ');
   return { auto: count === skipped ? 'skipped' : skipped > windowsOnly ? 'partial' : 'passed', detail };
+}
+
+async function probeSpeechPython(project, python) {
+  if (!fs.existsSync(python)) return false;
+  try {
+    await command(project, python, ['-I', '-B', '-c', 'import av, numpy, ctranslate2, faster_whisper'],
+      { ...localEnv(), HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' });
+    return true;
+  } catch { return false; }
+}
+
+export async function checkSpeechPython(project, root, {
+  progress = () => {}, install = speechInstaller.installPython, probe = probeSpeechPython, suite = pythonSuite,
+  candidates = speechPaths(root).candidates
+} = {}) {
+  if (!fs.existsSync(path.join(project, 'tests'))) return skip('未安装测试目录');
+  let python;
+  for (const candidate of candidates) {
+    if (await probe(project, candidate)) { python = candidate; break; }
+  }
+  if (!python) {
+    let phase;
+    try {
+      python = await install({ root, signal: AbortSignal.timeout(600000), onProgress({ message }) {
+        // Download callbacks can arrive for every chunk. Only persist phase changes.
+        if (message && message !== phase) progress(phase = message);
+      } });
+    } catch {
+      return fail('语音 Python 自动安装失败，请检查网络和可用磁盘空间后重新更新');
+    }
+    if (!await probe(project, python)) return fail('语音 Python 安装后仍无法加载依赖，请重新更新');
+  }
+  progress('正在运行语音 Python 测试…');
+  try { return await suite(project, python); }
+  catch (error) {
+    const failures = [...(error.stderr || '').matchAll(/^(?:ERROR|FAIL): (\w+)/gm)].map(match => match[1]);
+    return fail('语音 Python 测试未通过' + (failures.length ? ' · ' + failures.slice(0, 3).join('、') : '，请检查本机语音环境'));
+  }
+}
+
+export async function checkTranscriber(project, python = transcriberPython(project)) {
+  try {
+    return await pythonSuite(path.join(project, 'integrations/transcriber'), python);
+  } catch (error) {
+    if (error.code === 'ENOENT') return fail('未找到转写服务 Python，请检查 TRANSCRIBER_PYTHON');
+    const missing = error.stderr?.match(/ModuleNotFoundError: No module named '([\w.]+)'/)?.[1];
+    if (missing) return fail('转写测试环境缺少 ' + missing + '，请检查 Python 环境和 Flask 依赖');
+    const failures = [...(error.stderr || '').matchAll(/^(?:ERROR|FAIL): (\w+)/gm)].map(match => match[1]);
+    return fail('转写服务测试未通过' + (failures.length ? ' · ' + failures.slice(0, 3).join('、') : '，请检查 Python 环境'));
+  }
 }
 
 const cpuTest = `import sys
@@ -254,14 +305,77 @@ export async function validateDesktop({ project, root, report }) {
   });
 }
 
+// npm ci clears its target directory. Stage only the locked, dependency-free
+// Playwright Core package, then publish it without touching other modules.
+async function installPlaywright(project, platform, execute) {
+  const read = file => JSON.parse(fs.readFileSync(path.join(project, file), 'utf8'));
+  const version = read('package.json').devDependencies?.['playwright-core'];
+  const entry = read('package-lock.json').packages?.['node_modules/playwright-core'];
+  if (!/^\d+\.\d+\.\d+$/.test(version) || entry?.version !== version ||
+      entry.resolved !== `https://registry.npmjs.org/playwright-core/-/playwright-core-${version}.tgz` ||
+      !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity)) throw Error('Invalid Playwright Core lock');
+
+  const modules = path.join(project, 'node_modules');
+  fs.mkdirSync(modules, { recursive: true });
+  const stage = fs.mkdtempSync(path.join(modules, '.playwright-install-'));
+  try {
+    const manifest = { private: true, devDependencies: { 'playwright-core': version } };
+    fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify(manifest));
+    fs.writeFileSync(path.join(stage, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {
+      '': manifest, 'node_modules/playwright-core': { version, resolved: entry.resolved, integrity: entry.integrity, dev: true }
+    } }));
+    const args = ['ci', '--include=dev', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund', '--fetch-retries=1', '--fetch-timeout=20000'];
+    const nodeDir = path.dirname(process.execPath), env = localEnv();
+    if (platform.win) {
+      // Use Node directly, since npm.cmd requires shell command parsing.
+      const cli = [nodeDir, ...(env.PATH || env.Path || '').split(';')].filter(dir => path.isAbsolute(dir))
+        .map(dir => path.join(dir, 'node_modules/npm/bin/npm-cli.js')).find(file => fs.existsSync(file));
+      if (!cli) return fail('未找到 npm，请安装包含 npm 的 Node.js 后重试');
+      await execute(stage, process.execPath, [cli, ...args], env);
+    } else {
+      // Apps launched from Finder may not inherit the terminal's PATH.
+      env.PATH = [nodeDir, env.PATH].filter(Boolean).join(path.delimiter);
+      await execute(stage, 'npm', args, env);
+    }
+    const installed = path.join(stage, 'node_modules/playwright-core');
+    const pkg = JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8'));
+    if (pkg.name !== 'playwright-core' || pkg.version !== version || !fs.statSync(path.join(installed, 'index.mjs')).isFile())
+      throw Error('Incomplete Playwright Core installation');
+    fs.renameSync(installed, path.join(modules, 'playwright-core'));
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+export async function checkCollectionBrowser(project, root, {
+  progress = () => {}, execute = command, platform = updatePlatform(), browser = browserPaths(project, platform)
+} = {}) {
+  const file = path.join(project, 'scripts/check-collection-ui.mjs');
+  if (!fs.existsSync(file)) return skip('当前安装无此测试环境');
+  if (!browser.playwright) {
+    progress('正在自动安装 Playwright Core…');
+    try {
+      const error = await installPlaywright(project, platform, execute);
+      if (error) return error;
+    } catch (error) {
+      return fail(error.code === 'ENOENT' && error.syscall === 'spawn npm' ? '未找到 npm，请安装包含 npm 的 Node.js 后重试' :
+        'Playwright Core 自动安装失败，请检查网络、项目权限和依赖锁文件后重新更新');
+    }
+    progress('Playwright Core 已安装，正在检查收集窗口…');
+  }
+  if (!browser.executablePath) return skip('未安装 Chrome 或 Edge');
+  await execute(project, process.execPath, [file], { ...localEnv(), NOTION_SWITCH_TEST_ROOT: root });
+  return '隔离窗口检查通过';
+}
+
 export async function validateUpdate({ project, root, report, external }) {
   const check = runner(root, report);
   const platform = updatePlatform(), { win } = platform;
   if (win) await check('gpu', () => checkGpu(project, root), 'GPU 实测失败，请检查驱动、语音模型和显存');
-  const { python, model } = speechPaths(root, platform);
-  await check('python', () => fs.existsSync(python) ? pythonSuite(project, python) : skip('未安装语音 Python'));
-  await check('transcriber', () => pythonSuite(path.join(project, 'integrations/transcriber'), win ? 'python.exe' : 'python3'));
+  await check('python', progress => checkSpeechPython(project, root, { progress }));
+  await check('transcriber', () => checkTranscriber(project));
   await check('cpu', async () => {
+    const { python, model } = speechPaths(root, platform);
     if (!fs.existsSync(python)) return skip('未安装本机语音 Python');
     if (!fs.existsSync(path.join(model, 'model.bin'))) return skip('缺少本机 CPU 语音模型');
     const missing = ['thanks.wav', 'meeting-zh.wav', 'browser-test.webm'].filter(file => !fs.existsSync(path.join(project, 'research/speech-fixtures', file)));
@@ -269,20 +383,13 @@ export async function validateUpdate({ project, root, report, external }) {
     await command(project, python, ['-B', '-X', 'utf8', '-c', cpuTest, model], { ...localEnv(), HF_HUB_OFFLINE: '1' });
     return '三个样本首尾内容通过';
   });
-  for (const [id, script] of [['browser', 'check-collection-ui'], ['electron', 'check-collection-electron']]) {
-    if (!win && id === 'electron') continue;
-    await check(id, async () => {
-      const file = path.join(project, 'scripts', script + '.mjs');
-      if (!fs.existsSync(file)) return skip('当前安装无此测试环境');
-      if (id === 'browser') {
-        const browser = browserPaths(project, platform);
-        if (!browser.playwright) return skip('未安装 Playwright Core');
-        if (!browser.executablePath) return skip('未安装 Chrome 或 Edge');
-      }
-      await command(project, process.execPath, [file], { ...localEnv(), NOTION_SWITCH_TEST_ROOT: root });
-      return '隔离窗口检查通过';
-    });
-  }
+  await check('browser', progress => checkCollectionBrowser(project, root, { progress }), '浏览器收集窗口检查失败，请检查 Chrome 或 Edge 和 Playwright Core');
+  if (win) await check('electron', async () => {
+    const file = path.join(project, 'scripts/check-collection-electron.mjs');
+    if (!fs.existsSync(file)) return skip('当前安装无此测试环境');
+    await command(project, process.execPath, [file], { ...localEnv(), NOTION_SWITCH_TEST_ROOT: root });
+    return '隔离窗口检查通过';
+  });
   await check('ocr', async () => {
     const file = path.join(project, 'tests/fixtures/update-ocr.png');
     if (!fs.existsSync(file)) return skip('缺少 OCR 测试样本');

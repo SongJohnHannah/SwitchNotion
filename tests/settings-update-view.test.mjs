@@ -76,3 +76,10 @@ test('the checklist displays the running row and separates real-machine marks fr
   await table.children[0].children[2].children.find(node => node.textContent === '✓').click();
   assert.equal($('update-repairs').hidden, true);
 });
+
+test('the primary action shows the local upgrade target even without Git support', async () => {
+  const view = await render({ prototypeVersion: '7.47.0', originalVersion: '7.48.0', client: { supported: false, upgradeVersion: '7.48.0' } });
+  assert.equal(view.element('update-switch-notion').disabled, false);
+  assert.match(view.element('client-code-help').textContent, /7\.47\.0.*7\.48\.0/);
+  assert.equal((await render({ client: { supported: false } })).element('update-switch-notion').disabled, true);
+});

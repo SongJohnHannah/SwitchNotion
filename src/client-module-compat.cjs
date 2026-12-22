@@ -1,7 +1,8 @@
 const { createHash } = require('node:crypto');
 const { modules: macModules } = require('./compat/macos-reviewed.json');
 const reviewed = {
-  '34706': { '811656': { hashes: ['312168351b63e8afd10faffe7a0cb4c728640b5640ff509d499d327755f66782'] } },
+  '34706': { '811656': { hashes: ['312168351b63e8afd10faffe7a0cb4c728640b5640ff509d499d327755f66782',
+    '671df4f83fb50688ad1fa802ed1679d979b3ade496d0dd02352d5a63edf2f3dd'] } },
   '95271': { '811656': { hashes: ['f2be3eb51416adf2699c8fd44fdf7cdecfb53ab21b299dbf77e57acafe74d801',
     // Reviewed override-expiry helper release, also repacked on November 18.
     '7695a27f56e7fb061158d9558a3309c757c7e77b3ca3fec274872990d63b854f'] } },

@@ -1,18 +1,18 @@
 const { createHash } = require('node:crypto');
 const { parse } = require('./parser.cjs');
-const assetName = '57590-72d9a46f46f85b70.js';
-const sourceHash = 'd4de61fe17ab1265d0d3a6590a4628b984b0478bdf5f4dadccadc6abe218bbba';
-const currentAssetName = '57590-3242f968a3670cd0.js';
-const currentSourceHash = '1735c0788b8c9c9359b0034a3ca1bfd6d26194eacafd8c89cda0e3fb45152113';
+const assetName = '57590-8f11c85b3ae9f064.js';
+const sourceHash = '1031973c4e6b5e2a187ccd1cf174aa1a4335f13b4c65e336c352ac70a721ee7a';
+const currentView = { viewFunction: 'S', captureAt: 'let I=i.id,k=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'E', subscriber: 'subscribeToTaskOutput', queueFlag: 'v' };
 const reviewed = new Map([
-  [sourceHash, { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U' }],
-  [currentSourceHash, { viewFunction: 'P', captureAt: 'let v=i.id,k=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'E' }],
+  ['d4de61fe17ab1265d0d3a6590a4628b984b0478bdf5f4dadccadc6abe218bbba', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U' }],
+  ['1735c0788b8c9c9359b0034a3ca1bfd6d26194eacafd8c89cda0e3fb45152113', { viewFunction: 'P', captureAt: 'let v=i.id,k=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'E' }],
   ['304f2d8639a6ed6601a3fcdbf27ee14e209d1684cdc37dc2ef3cf3d9ea880983', { viewFunction: 'P', captureAt: 'let v=i.id,k=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'E' }],
   ['95a7847f96438c75f8dce0e3eb489c2210cb47aaf93639eabb977f480773fd8a', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U' }],
   // November 18: named task-output exports; view scope and write guards remain.
   ['050fb2d6878e6fd0b5eff90326a1a713892641170bf98239c1caa205a7d48438', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U', subscriber: 'subscribeToTaskOutput' }],
-  // The producer keeps its request, view and queue contracts with two renumbered imports.
-  ['148d64bccf560da11929f69ae7a5355ac71aa86635446d252cd3aca05b8bd80c', { viewFunction: 'S', captureAt: 'let I=i.id,k=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'E', subscriber: 'subscribeToTaskOutput', queueFlag: 'v' }],
+  // Both builds share the view and queue contract despite renumbered imports.
+  ['148d64bccf560da11929f69ae7a5355ac71aa86635446d252cd3aca05b8bd80c', currentView],
+  [sourceHash, currentView],
   ['0a9f190c82a554baba84ea26112e32ca5d2d1002ac6a5ee26a88e03ecced4890', { viewFunction: 'S', captureAt: 'let k=i.id,v=null==(t=a.collectionViewStore())?void 0:t.id;', pendingFunction: 'U', subscriber: 'subscribeToTaskOutput' }]
 ]);
 const isAutofillAsset = asset => /^57590-[a-f\d]{16}\.js$/.test(asset);
@@ -110,4 +110,4 @@ function adaptAutofill(source, asset, onAdaptation) {
   onAdaptation?.({ moduleId: '414741', kind: 'autofill', mode: 'reviewed' });
   return result;
 }
-module.exports = { adaptAutofill, pollNativeAutofill, invokeLiteAutofill, captureViewSnapshot, isAutofillAsset, isAutofillCandidate, assetName, sourceHash, currentAssetName, currentSourceHash };
+module.exports = { adaptAutofill, pollNativeAutofill, invokeLiteAutofill, captureViewSnapshot, isAutofillAsset, isAutofillCandidate, assetName, sourceHash, currentAssetName: assetName, currentSourceHash: sourceHash };

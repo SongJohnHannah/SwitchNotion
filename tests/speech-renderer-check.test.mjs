@@ -8,7 +8,7 @@ import speechHashes from '../src/compat/macos-speech-reviewed.json' with { type:
 const client = { inputMode: 'meeting', audio: speechHashes.modules['328616'].hash,
   recording: speechHashes.modules['837559'].hash, connection: speechHashes.modules['697264'].hash };
 
-for (const asset of ['UISpacePermissionGroupToken-e778c6a10e4cd947.js', 'UISpacePermissionGroupToken-a583ec672e316ad9.js'])
+for (const asset of ['UISpacePermissionGroupToken-501cb114ed9ac1df.js', 'UISpacePermissionGroupToken-e778c6a10e4cd947.js', 'UISpacePermissionGroupToken-a583ec672e316ad9.js'])
 test(asset + ' registers a lazy renderer check only for enabled speech', { skip: !fs.existsSync('research/.public-assets/' + asset) }, async () => {
   const file = new URL('../research/.public-assets/' + asset, import.meta.url);
   const source = fs.readFileSync(file, 'utf8');

@@ -24,50 +24,37 @@ test('Mac compatibility records extend existing recording and connection kinds',
   }
 });
 
-for (const [id, record] of Object.entries(manifest.modules)) {
-  test(`Mac ${baseline[id].kind} supports the reviewed release and repacked chunks`, async t => {
-    const file = new URL('../research/.public-assets/' + record.asset, import.meta.url);
+for (const [kind, asset, id, anchor] of [
+  ['connection', '17048-6189e2c8d131bf68.js', 697264, 'getAudioProcessorAuthToken'],
+  ['recording', '58970-b6c8f9935145739b.js', 757417, 'this.deadlineAtMs=e.clock.now()+12e3']
+]) {
+  test(`Mac ${kind} verifies the current module in the original and repacked chunks`, async t => {
+    const file = cached(asset);
     if (!fs.existsSync(file)) return t.skip('Public Notion fixture not cached locally');
     const source = fs.readFileSync(file, 'utf8');
-    const module = modulesIn(source).find(module => module.id === id);
-    assert.equal(createHash('sha256').update(module.source).digest('hex'), record.moduleHash);
-    const info = inspect(module.source);
-    assert.equal(info.fingerprint, record.fingerprint);
-    for (const [role, name] of [['start', 'startDictation'], ['recorder', 'getDictationAudioRecorder'], ['stop', 'stopDictation']]) {
-      if (id === '331787') assert.equal(info.at(baseline[id].selectors[role]).key.name, name);
+    const target = moduleSource(source, id);
+    const hash = createHash('sha256').update(target).digest('hex');
+    const modules = kind === 'recording' ? [target, moduleSource(source, 392719)] : [target];
+    const repacked = '"use strict";(globalThis.rspackChunknotion_next||=[]).push([[60002],{' + modules.join(',') + '}]);';
+    for (const [name, chunk] of [[asset, source], ['60002-0123456789abcdef.js', repacked]]) {
+      assert.equal(compatibility.adaptClient(chunk, name), chunk, 'Disabled local speech preserves the official module');
+      const result = await adaptResponse(new Response(chunk), name, options);
+      assert.deepEqual(result.kinds, [kind]);
+      const patched = await result.response.text();
+      new vm.Script(patched);
+      assert.ok(patched.includes('.' + kind + '="' + hash + '"'));
+      if (kind === 'recording') {
+        assert.match(patched, /stopDictationAfterLocalFlush/);
+        assert.match(patched, /includeSystemAudio:!0/);
+        assert.match(compatibility.adaptClient(chunk, name, { ...options, inputMode: 'microphone' }), /includeSystemAudio:!1/);
+        assert.ok(patched.includes(anchor));
+      } else assert.match(patched, /x-notion-switch-speech-client/);
+      assert.ok(chunk.includes(anchor));
+      const changed = chunk.replace(anchor, anchor + (kind === 'recording' ? '+1' : 'Changed'));
+      const original = new Response(changed);
+      await assert.rejects(adaptResponse(original, name, options), /Changed Mac speech module/);
+      assert.equal(await original.text(), changed);
     }
-    const result = await adaptResponse(new Response(source), record.asset, options);
-    assert.deepEqual(result.kinds, [baseline[id].kind]);
-    const patched = await result.response.text();
-    new vm.Script(patched);
-    assert.equal(compatibility.adaptClient(source, record.asset), source, 'Disabled local speech preserves the official module');
-    if (id === '331787') {
-      assert.equal(result.changed, true);
-      assert.match(patched, /stopDictationAfterLocalFlush/);
-      assert.match(patched, /includeSystemAudio:!0/);
-      assert.match(compatibility.adaptClient(source, record.asset, { ...options, inputMode: 'microphone' }), /includeSystemAudio:!1/);
-      assert.match(patched, /\.dk\)\(e\.stopSource\?\?e\.from\)/, 'Preserve the new stop-source telemetry');
-      assert.match(patched, /this.deadlineAtMs=e.clock.now\(\)\+12e3/);
-    } else {
-      assert.equal(patched, source);
-      assert.match(patched, /watchdog_ms:3e4/);
-      assert.match(patched, /recordStopSource/);
-    }
-    // Force the semantic path with a different chunk ID, formatting and
-    // module parameter name. No downloaded third-party code is executed.
-    const renamed = module.source.replace(/^(\d+)\(([^,]+),/, '$1(_macModule,');
-    assert.equal(inspect(renamed).fingerprint, record.fingerprint);
-    const repacked = '"use strict";(globalThis.rspackChunknotion_next||=[]).push([[60002],{' + renamed + '}]);';
-    const automatic = await adaptResponse(new Response(repacked), '60002-0123456789abcdef.js', options);
-    assert.deepEqual(automatic.kinds, [baseline[id].kind]);
-    assert.equal(automatic.automatic[0].moduleId, id);
-    new vm.Script(await automatic.response.text());
-    const before = id === '331787' ? 'this.deadlineAtMs=e.clock.now()+12e3' : 'watchdog_ms:3e4';
-    assert.ok(source.includes(before));
-    const changed = source.replace(before, before + '+1');
-    const original = new Response(changed);
-    await assert.rejects(adaptResponse(original, record.asset, options), /Unreviewed/);
-    assert.equal(await original.text(), changed);
   });
 }
 

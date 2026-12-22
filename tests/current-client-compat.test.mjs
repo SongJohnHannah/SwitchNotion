@@ -5,12 +5,12 @@ import vm from 'node:vm';
 import { clientForPlatform } from './helpers/client-platform.mjs';
 
 const entries = [
-  ['availability', '34706-bcecd15ad9314347.js', 'workspaceRestriction:y', 'workspaceRestriction:undefined'],
-  ['attachments', '51103-64bd938b93b1e7bf.js', 'processAgentAttachment', 'processAgentAttachmentChanged'],
-  ['autofill', '57590-c5d2b22f95efd06c.js', 'triggerLiteAgentAutofill', 'triggerLiteAgentAutofillChanged'],
+  ['availability', '34706-0cd6660caba66271.js', 'workspaceRestriction:b', 'workspaceRestriction:undefined'],
+  ['attachments', '51103-b1e55e6b50ab9728.js', 'processAgentAttachment', 'processAgentAttachmentChanged'],
+  ['autofill', '57590-8f11c85b3ae9f064.js', 'triggerLiteAgentAutofill', 'triggerLiteAgentAutofillChanged'],
   ['audio', '17521-4487fca4b7b073b8.js', 'maxReconnectDelayMs', 'changedReconnectDelayMs'],
   ['connection', '17048-6189e2c8d131bf68.js', 'getAudioProcessorAuthToken', 'changedAuthToken'],
-  ['recording', '58970-2e76db2b48755a17.js', 'this.deadlineAtMs=e.clock.now()+12e3', 'this.deadlineAtMs=e.clock.now()+120e3'],
+  ['recording', '58970-b6c8f9935145739b.js', 'this.deadlineAtMs=e.clock.now()+12e3', 'this.deadlineAtMs=e.clock.now()+120e3'],
   ['selection', '25894-458c95b804c22c85.js', 'e=>e.AgentServiceWriterPopup', 'e=>e.ChangedPopup'],
   ['selection', 'AgentServiceWriterPopup-aaf40fa86d206e3b.js', 'i(611983).A', 'i(611983).Changed']
 ];

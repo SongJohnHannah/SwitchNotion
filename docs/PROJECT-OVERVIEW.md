@@ -75,20 +75,20 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/
 
 ## 更新按钮与调用链
 
-配置窗口的“版本与更新”包含项目代码更新与本机官方客户端同步。两者分别处理。
+配置窗口的“版本与更新”包含项目代码更新与本机官方客户端同步。可以一起更新，也可以单独同步官方客户端。
 
 | 按钮 | 动作 | 会否重启 |
 | --- | --- | --- |
-| 更新 Switch Notion | 获取 GitHub `main` 新代码，检查、测试并接入 | 有更新或本地代码待接入时重启 |
+| 更新 Switch Notion | 检查 GitHub `main` 代码，并升级到本机兼容的新版 Notion | 有代码待接入或原型需升级时重启一次 |
 | 检查更新 | 刷新本机官方版本、隔离副本、网页适配状态及历史结果 | 不重启 |
 | 同步原版 Notion 并重启 | 检查本机官方 Notion 和适配代码，按变化更新隔离副本 | 检查启动后打开配置 |
 | 恢复上一个版本 | 恢复上一份运行副本或适配组件 | 有备份时恢复并重启 |
 
 ### 更新 Switch Notion
 
-`update.client` → `UpdateService.updateClient()` → `ClientUpdate.prepare()` → 获取 GitHub 更新 → `update-helper.mjs client` 等待退出 → 应用快进更新 → `runProjectTests()` → `start-desktop.mjs` 启动检查。
+`update.client` → `UpdateService.updateClient()` 检查本机版本和 Git 更新 → `update-helper.mjs` 按需快进源码并运行测试 → 确认空闲后重启 → `start-desktop.mjs` 验证启动及原型版本 → 运行工作区检测。
 
-更新需要独立 Git 仓库、`main` 分支、干净工作区和可用的 GitHub 访问。下载失败保留当前运行；测试或启动失败尝试恢复更新前代码。本地改动、提交分歧或正在进行的任务会阻止更新。没有 Git 仓库的独立迁移包不能使用这条源码更新流程。代码已是最新且运行副本也已接入时，不必重启。
+本机原版版本更高、兼容且未因回退暂停时，重启会显式同步原版。代码已是最新时也能升级原型。有本地改动或下载失败时，仅测试和使用本地代码。独立迁移包没有 Git 仓库时，可直接执行本机同步。仅更新代码时沿用原有启动策略。测试或启动失败会保留或尝试恢复此前版本。
 
 ### 检查更新
 

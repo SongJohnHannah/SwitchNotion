@@ -151,3 +151,58 @@ test('update checklist only schedules device diagnostics supported by the runnin
   for (const id of ['cpu', 'browser', 'python', 'selection-popup', 'recording']) assert.ok(rows.some(row => row.id === id));
   assert.equal(rows.find(row => row.id === 'environment').name, platform === 'win32' ? 'Windows 环境' : 'Mac 环境');
 });
+
+test('runtime upgrade with unchanged Git starts once, verifies the prepared version and retains the checklist', async t => {
+  const { root, plan } = fixture(t);
+  const events = [], target = '7.48.0';
+  const client = { inspect: async () => ({ head: plan.after }), save(status, message) { Object.assign(this, { status, message }); } };
+  const ok = await applyClientUpdate({ project: root, root, plan, client, target, checkOnly: true, local: true,
+    runTests: async () => { events.push('tested'); return { ok: true }; },
+    beforeRestart: async () => events.push('ready'),
+    start: async (checking, version) => {
+      events.push([checking, version]);
+      fs.writeFileSync(path.join(root, 'prepared.json'), JSON.stringify({ version, pendingValidation: false }));
+    },
+    validate: async () => events.push('verified')
+  });
+  assert.ok(ok);
+  assert.deepEqual(events, ['tested', 'ready', [true, target], 'verified']);
+  assert.equal(client.status, 'applied');
+  assert.match(client.message, /7\.48\.0/);
+});
+
+test('failed tests prevent a runtime sync and a failed launch never retries with the rejected version', async t => {
+  const { root, plan } = fixture(t);
+  const launches = [], client = { inspect: async () => ({ head: plan.after }), save(status) { this.status = status; } };
+  for (const ok of [false, true]) {
+    const result = await applyClientUpdate({ project: root, root, plan, client, target: '7.48.0', checkOnly: true,
+      runTests: async () => ({ ok }), parentStillRunning: () => !ok,
+      start: async (checking, version) => {
+        launches.push([checking, version]);
+        fs.writeFileSync(path.join(root, 'prepared.json'), JSON.stringify({ version: '7.47.0', pendingValidation: false }));
+      }
+    });
+    assert.equal(result, false);
+    assert.equal(client.status, 'blocked');
+    assert.deepEqual(launches, ok ? [[true, '7.48.0'], [false, undefined]] : []);
+  }
+});
+
+test('the actual launcher environment enables explicit Notion sync for local and combined updates only', async t => {
+  for (const checkOnly of [true, false]) {
+    const { root, plan } = fixture(t);
+    if (!checkOnly) plan.after = 'b'.repeat(40);
+    const client = { async apply() {}, async inspect() { return { head: plan.after }; }, save() {} };
+    fs.mkdirSync(path.join(root, 'scripts'));
+    fs.writeFileSync(path.join(root, 'scripts/start-desktop.mjs'), `
+      import fs from 'node:fs';
+      import assert from 'node:assert/strict';
+      assert.equal(process.env.NOTION_SWITCH_SYNC_ORIGINAL, '1');
+      assert.equal(process.env.NOTION_SWITCH_FORCE_UPDATE, '0');
+      assert.equal(process.env.NOTION_SWITCH_CLIENT_UPDATE, '1');
+      fs.writeFileSync('prepared.json', JSON.stringify({ version: '7.48.0', pendingValidation: false }));
+    `);
+    assert.equal(await applyClientUpdate({ project: root, root, plan, client, checkOnly, target: '7.48.0',
+      runTests: async () => ({ ok: true }) }), true);
+  }
+});

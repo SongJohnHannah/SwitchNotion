@@ -94,3 +94,25 @@ test('a saved interpreter with missing speech packages is rediscovered before on
   const service = new settings.SpeechSettings({ root, provider: p, runtimeExists: () => true, installImpl: async () => { installed++; return runtime; } });
   assert.equal((await service.request('speech.prepare')).ok, true); assert.equal(installed, 1); assert.equal(probes, 2);
 });
+
+for (const id of ['darwin', 'win32']) test(id + ' update prepares only Python and speech packages without models or GPU setup', async t => {
+  const root = directory(t), calls = [];
+  const platform = platforms.createSpeechPlatform({ id, arch: id === 'darwin' ? 'arm64' : 'x64' });
+  const python = await installer.installPython({ root, platform,
+    downloadImpl: async ({ sha256 }) => assert.equal(sha256, installer.UV[id].digest),
+    runImpl: async (exe, args) => {
+      calls.push(args);
+      if (exe === 'powershell.exe' || exe === '/usr/bin/tar') {
+        const file = path.join(root, 'speech/tools/uv-0.13.5', installer.UV[id].executable);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'fixture uv');
+      }
+    }
+  });
+  assert.equal(python, path.join(root, 'speech/python', id === 'darwin' ? 'bin/python3' : 'Scripts/python.exe'));
+  assert.equal(calls.length, 3);
+  assert.ok(calls[1].includes('venv') && calls[1].includes('3.11'));
+  assert.ok(calls[2].includes('pip') && calls[2].includes(python) && calls[2].at(-1).endsWith('requirements.txt'));
+  assert.doesNotMatch(JSON.stringify(calls), /managed_prepare|nvcuda|nvidia-/);
+  assert.equal(fs.existsSync(path.join(root, 'speech.local.json')), false);
+});

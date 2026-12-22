@@ -7,9 +7,9 @@ const require = createRequire(import.meta.url);
 const { parse } = require('../src/compat/parser.cjs');
 const { adaptClient } = require('../src/client-compat.cjs');
 const assets = {
-  availability: '34706-bcecd15ad9314347.js',
-  autofill: '57590-c5d2b22f95efd06c.js',
-  attachments: '51103-64bd938b93b1e7bf.js'
+  availability: '34706-0cd6660caba66271.js',
+  autofill: '57590-8f11c85b3ae9f064.js',
+  attachments: '51103-b1e55e6b50ab9728.js'
 };
 const sample = kind => new URL('../research/.public-assets/' + assets[kind], import.meta.url);
 const fixtureOptions = kind => fs.existsSync(sample(kind)) ? {} : { skip: 'Official public client fixture is not distributed.' };

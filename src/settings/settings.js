@@ -472,14 +472,17 @@ async function checkUpdates() {
   const info = r.result; $('updates-title').textContent = info.available ? '检测到原版 Notion 更新' : '原版 Notion 客户端';
   const client = info.client;
   $('client-code-version').textContent = client?.revision ? (client.installation || '当前代码版本') + ' ' + client.revision + (client.needsRestart ? ' · 有本地更新待接入' : '') : '当前安装的代码版本暂不可用';
-  $('client-code-help').textContent = (client?.message || '点击更新会下载最新代码并运行测试，完成后自动重启。') +
-    (client?.supported ? ' 更新前请确认页面编辑已同步，并结束录音或 AI 任务。' : '');
+  const upgrade = client?.upgradeVersion;
+  const unavailable = client?.supported === false && !upgrade;
+  $('client-code-help').textContent = (client?.message || '点击更新会检查最新代码。') +
+    (upgrade ? ' 本次将把原型从 ' + info.prototypeVersion + ' 升级至本机原版 ' + upgrade + ' 并重启。' : '') +
+    (!unavailable ? ' 更新前请确认页面编辑已同步，并结束录音或 AI 任务。' : '');
   const lastUpdate = client?.last, updatePercent = Number(lastUpdate?.progress);
   const updateActive = ['checking', 'downloaded', 'applying', 'testing'].includes(lastUpdate?.status);
   $('client-update-progress').hidden = !updateActive;
   if (updateActive) $('client-update-progress').value = Number.isFinite(updatePercent) ? Math.max(0, Math.min(100, updatePercent)) : 0;
-  $('update-switch-notion').disabled = client?.supported === false;
-  $('update-switch-notion').dataset.unavailable = String(client?.supported === false);
+  $('update-switch-notion').disabled = unavailable;
+  $('update-switch-notion').dataset.unavailable = String(unavailable);
   if (client?.last) result('client-updates-result', client.last.message, ['blocked', 'restored'].includes(client.last.status));
   if (api.updateChecklist) void refreshUpdateChecklist();
   $('updates-versions').textContent = '本机原版 ' + info.originalVersion + ' · 当前原型 ' + info.prototypeVersion;

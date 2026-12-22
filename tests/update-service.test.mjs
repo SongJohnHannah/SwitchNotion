@@ -147,3 +147,50 @@ test('an update helper started from the runtime releases that directory for the 
     if (worker && worker.exitCode === null) { worker.ref(); const exited = once(worker, 'exit'); worker.kill(); await exited; }
   }
 });
+
+test('one update click schedules the newer compatible local Notion even without new Git commits', async t => {
+  const before = 'a'.repeat(40);
+  for (const kind of ['current', 'new', 'LOCAL_CHANGES', 'FETCH_FAILED']) {
+    const after = kind === 'new' ? 'b'.repeat(40) : before;
+    const f = fixture(t, {
+      load: async () => ({ updateStatus: () => ({ originalVersion: '7.48.10', prototypeVersion: '7.48.9', compatible: true, available: true }) }),
+      clientUpdates: { async prepare() {
+        if (['LOCAL_CHANGES', 'FETCH_FAILED'].includes(kind)) throw Object.assign(Error(kind), { code: kind, head: before });
+        return { before, after, available: before !== after };
+      }, save() {} }
+    });
+    const response = await f.service.request('update.client', { page: true });
+    assert.equal(response.ok, true);
+    assert.match(response.result.message, /7\.48\.10/);
+    assert.deepEqual(f.calls[0].args.slice(1), [kind === 'new' ? 'client-live' : kind === 'current' ? 'client-check' : 'client-local',
+      String(process.pid), before, after, 'page', '7.48.10']);
+    assert.equal(f.restarted(), false);
+    f.workers[0].emit('message', { restart: true });
+    assert.equal(f.restarted(), true);
+  }
+});
+
+test('same version, downgrade, held and incompatible builds do not trigger an automatic sync', async t => {
+  const head = 'a'.repeat(40);
+  for (const overrides of [{ originalVersion: '7.48.10' }, { originalVersion: '7.48.9' }, { held: true }, { compatible: false }]) {
+    const f = fixture(t, {
+      load: async () => ({ updateStatus: () => ({ originalVersion: '7.49.0', prototypeVersion: '7.48.10', compatible: true, available: true, ...overrides }) }),
+      clientUpdates: { prepare: async () => ({ before: head, after: head, available: false }), save() {} }
+    });
+    assert.equal((await f.service.request('update.client')).ok, true);
+    assert.deepEqual(f.calls[0].args.slice(1), ['client-check', String(process.pid), head, head]);
+    f.workers[0].emit('message', { restart: true });
+    assert.equal(f.restarted(), false);
+  }
+});
+
+test('standalone installations can upgrade the local Notion without a Git checkout', async t => {
+  const f = fixture(t, {
+    load: async () => ({ updateStatus: () => ({ originalVersion: '7.48.0', prototypeVersion: '7.47.0', compatible: true, available: true }) }),
+    clientUpdates: { status: async () => ({ supported: false }), prepare: async () => { throw Error('no git'); }, save() {} }
+  });
+  assert.equal((await f.service.request('update.status')).result.client.upgradeVersion, '7.48.0');
+  assert.equal((await f.service.request('update.client')).ok, true);
+  assert.equal(f.calls[0].args[1], 'update');
+  assert.equal(f.restarted(), true);
+});

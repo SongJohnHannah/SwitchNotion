@@ -11,17 +11,17 @@ test('meeting summary keeps ownership specific to the stated action', () => {
 });
 
 for (const [asset, kind, anchor] of [
-  ['34706-bcecd15ad9314347.js', 'availability', 'isOverrideAllowed'],
+  ['34706-0cd6660caba66271.js', 'availability', 'isOverrideAllowed'],
   ['25894-458c95b804c22c85.js', 'selection', 'e=>e.AgentServiceWriterPopup'],
   ['AgentServiceWriterPopup-aaf40fa86d206e3b.js', 'selection', 'i(611983).A'],
   ['17521-4487fca4b7b073b8.js', 'audio', 'maxReconnectDelayMs'],
   ['91814-6a158cabb5a25d49.js', 'recording', 'this.deadlineAtMs=e.clock.now()+12e3'],
-  ['58970-2e76db2b48755a17.js', 'recording', 'base64Audio:await d([new Float32Array(e)])'],
-  ['58970-2e76db2b48755a17.js', 'recording', 'c9:()=>l'],
+  ['58970-b6c8f9935145739b.js', 'recording', 'base64Audio:await d([new Float32Array(e)])'],
+  ['58970-b6c8f9935145739b.js', 'recording', 'c9:()=>l'],
   ['17048-6189e2c8d131bf68.js', 'connection', 'getAudioProcessorAuthToken'],
   ['17048-69be5ded543ba2a4.js', 'connection', 'getAudioProcessorAuthToken'],
-  ['51103-64bd938b93b1e7bf.js', 'attachments', 'processAgentAttachment'],
-  ['57590-c5d2b22f95efd06c.js', 'autofill', 'triggerLiteAgentAutofill']
+  ['51103-b1e55e6b50ab9728.js', 'attachments', 'processAgentAttachment'],
+  ['57590-8f11c85b3ae9f064.js', 'autofill', 'triggerLiteAgentAutofill']
 ]) {
   const file = 'research/.public-assets/' + asset;
   test('reviewed desktop chunk ' + asset, { skip: !fs.existsSync(file) && 'public fixture not cached' }, async () => {

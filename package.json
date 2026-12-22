@@ -24,8 +24,12 @@
     "check:secrets": "node scripts/check-staged-secrets.mjs",
     "check:windows": "node scripts/check-windows.mjs",
     "check:ai-runtime": "node scripts/check-ai-runtime.mjs",
+    "check:collection": "node scripts/check-collection-ui.mjs",
     "check:meeting": "node scripts/check-meeting-summary.mjs",
     "pretest": "node -e \"require('node:fs').mkdirSync('.notion-switch',{recursive:true})\"",
     "test": "node --test --test-concurrency=2 tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.58.2"
   }
 }

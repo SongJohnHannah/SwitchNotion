@@ -198,7 +198,7 @@ for (const name of updatedRecorders) test(`${name} delegates detached stops and 
 });
 
 for (const [name, moduleId] of [[assets.recording, 372201], ...updatedRecorders.map(name => [name, 329462]),
-  ['58970-2e76db2b48755a17.js', 757417]]) test(`${name} releases capture and drains all tail samples on consecutive recordings`, { skip: missingFixture([name]) }, async () => {
+  ['58970-b6c8f9935145739b.js', 757417]]) test(`${name} releases capture and drains all tail samples on consecutive recordings`, { skip: missingFixture([name]) }, async () => {
   const source = adaptMacSpeech(fs.readFileSync(cached(name), 'utf8'), name, options);
   const ast = parse(source, { ecmaVersion: 2024 }), module = ast.body[1].expression.arguments[0].elements[1].properties.find(node => node.key.value === moduleId);
   const native = source.slice(module.start, module.end), alias = /\b([A-Za-z_$][\w$]*)=\(\)=>i\(585823\)/.exec(native)[1];
