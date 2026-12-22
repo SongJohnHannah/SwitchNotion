@@ -10,11 +10,12 @@ function nodeExecutable(root) {
   for (const candidate of candidates) { try { if (typeof candidate === 'string' && path.isAbsolute(candidate) && fs.realpathSync(candidate) !== fs.realpathSync(process.execPath) && fs.statSync(candidate).isFile()) return candidate; } catch {} }
   throw Error('媒体下载需要 Switch Notion 启动器使用的 Node.js，请从应用启动入口重新打开。');
 }
-function run(file, args, { signal, timeout = 2400000, input, maxBytes = 16 * 1024 ** 2, env = process.env, detached = false } = {}) {
+function run(file, args, { signal, timeout = 2400000, input, maxBytes = 16 * 1024 ** 2, env = process.env, detached = false, binaryOutput = false } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const child = spawn(file, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env, detached: detached && process.platform !== 'win32' });
-    let stdout = '', stderr = '', finished = false, failure;
+    const chunks = [];
+    let bytes = 0, stderr = '', finished = false, failure;
     const kill = () => {
       if (!child.pid) return;
       if (process.platform === 'win32' && detached) execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
@@ -26,9 +27,16 @@ function run(file, args, { signal, timeout = 2400000, input, maxBytes = 16 * 102
     signal?.addEventListener('abort', abort, { once: true });
     const finish = error => {
       if (finished) return; finished = true; clearTimeout(timer); signal?.removeEventListener('abort', abort);
+      const output = Buffer.concat(chunks);
+      const stdout = binaryOutput ? output : output.toString();
       if (error) { error.stderr = stderr; error.stdout = stdout; reject(error); } else resolve({ stdout, stderr });
     };
-    child.stdout.on('data', b => { stdout += b.toString(); if (Buffer.byteLength(stdout) > maxBytes) { failure = Error('媒体处理输出过大。'); kill(); } });
+    child.stdout.on('data', b => {
+      if (failure) return;
+      bytes += b.length;
+      if (bytes > maxBytes) { failure = Error('媒体处理输出过大。'); kill(); return; }
+      chunks.push(b);
+    });
     child.stderr.on('data', b => { stderr = (stderr + b.toString()).slice(-maxBytes); });
     child.once('error', finish); child.once('close', code => finish(failure || (code !== 0 ? Error('媒体处理程序未成功结束。') : null)));
     child.stdin.on('error', () => {}); child.stdin.end(input || '');

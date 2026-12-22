@@ -5,7 +5,7 @@ const { promptSettings } = require('./prompts.cjs');
 const kinds = new Set(['paragraph', 'heading', 'quote', 'list', 'code', 'divider', 'image', 'video', 'audio', 'link']);
 const mediaKinds = new Set(['image', 'video', 'audio']);
 const reportDetail = /^###[ \t]+详情[ \t]*[｜|][ \t]*(\S.{0,150})$/u;
-const defaults = Object.freeze({ shortcut: 'CommandOrControl+Shift+J', transcribe: true, vision: true, visionEngine: 'deepseek', denseOcr: true,
+const defaults = Object.freeze({ shortcut: 'CommandOrControl+Shift+J', transcribe: true, transcriptionEngine: 'local', vision: true, visionEngine: 'deepseek', denseOcr: true,
   ocrWorkers: process.platform === 'win32' ? 4 : 1,
   compress: true, quality: '720p', keepLocal: false, keepHistory: false, extraction: Object.freeze(promptSettings()), types: ['text', 'image', 'video', 'audio'],
   browserPort: 19333, browserExecutable: '', browserProfile: '', proxy: '', outputDirectory: '', destination: null, favorites: [] });
@@ -37,6 +37,7 @@ function preferences(input = {}, base = defaults) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !Object.hasOwn(defaults, k))) throw Error('收集设置包含未知选项。');
   const result = { ...base, ...input };
   for (const key of ['transcribe', 'vision', 'denseOcr', 'compress', 'keepLocal', 'keepHistory']) if (typeof result[key] !== 'boolean') throw Error('收集开关无效。');
+  if (!['local', 'deepseek'].includes(result.transcriptionEngine)) throw Error('请选择有效的语音识别方式。');
   if (!['deepseek', 'local'].includes(result.visionEngine)) throw Error('请选择有效的画面识别方式。');
   if (![1, 2, 3, 4].includes(result.ocrWorkers)) throw Error('OCR worker 数须为 1 到 4。');
   result.extraction = promptSettings(input.extraction, base.extraction || defaults.extraction);

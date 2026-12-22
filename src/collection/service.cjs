@@ -22,7 +22,11 @@ const activeStates = new Set(['queued', 'reading', 'downloading', 'waiting_proce
 const resumableStates = new Set(['failed', 'partial', 'cancelled', 'interrupted', 'paused', 'needs_login']);
 const deletableStates = new Set([...resumableStates, 'awaiting_selection']);
 const sameDestination = (left, right) => left?.workspaceId === right?.workspaceId && left?.id === right?.id && left?.kind === right?.kind && left?.dataSourceId === right?.dataSourceId;
-const dedupeKey = (url, options) => hash(JSON.stringify([url, options.destination, options.types, options.transcribe, options.vision, options.visionEngine, options.compress, options.quality, options.keepLocal, options.extraction, ...(options.extraction.mode !== 'off' ? ['separate-reports-v1', ...(options.denseOcr ? ['dense-ocr'] : [])] : [])]));
+// Keep existing local and transcription-disabled jobs discoverable after upgrade.
+const dedupeKey = (url, options) => hash(JSON.stringify([url, options.destination, options.types, options.transcribe,
+  ...(options.transcribe && options.transcriptionEngine === 'deepseek' ? ['deepseek-asr'] : []),
+  options.vision, options.visionEngine, options.compress, options.quality, options.keepLocal, options.extraction,
+  ...(options.extraction.mode !== 'off' ? ['separate-reports-v1', ...(options.denseOcr ? ['dense-ocr'] : [])] : [])]));
 const safeError = (error, prefix = '处理失败') => {
   const text = [String(error?.message || '操作未完成，请检查连接后重试。'), typeof error?.stderr === 'string' ? error.stderr.trim().slice(-1500) : ''].filter(Boolean).join('；');
   if (/(?:sk-|ntn_|secret_)[\w-]{8}|Bearer\s|Cookie\s*[:=]/i.test(text)) return '连接或处理失败，请在配置中检查后重试。';
@@ -526,14 +530,15 @@ class CollectionService extends EventEmitter {
       work.push((async () => {
         try {
           const current = resource.asset;
-          const legacyTranscript = this.media.operator && current.audio !== false && analysis.transcript && !analysis.transcript.operator?.complete;
+          const legacyTranscript = this.media.operator && current.audio !== false && analysis.transcript &&
+            analysis.transcript.engine !== 'deepseek' && !analysis.transcript.operator?.complete;
           if (job.options.transcribe && ['audio', 'video'].includes(node.kind) && (!analysis.transcript || legacyTranscript)) {
             markProcessing();
             if (legacyTranscript) {
               (analysis.transcriptHistory ||= []).push({ at: new Date().toISOString(), reason: 'standalone-gpu-operator-upgrade', result: analysis.transcript });
               delete analysis.transcript; save();
             }
-            try { analysis.transcript = await this.media.transcript(current, { signal, progress: nodeProgress }); }
+            try { analysis.transcript = await this.media.transcript(current, { signal, progress: nodeProgress, engine: job.options.transcriptionEngine }); }
             catch (error) { signal.throwIfAborted(); analysis.errors.push(safeError(error)); } save();
           }
           let ocrError;

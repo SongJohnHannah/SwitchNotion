@@ -44,7 +44,13 @@
       <section id="panel-options" class="panel" role="tabpanel" aria-labelledby="settings-tab-options" data-panel="options" hidden>
         <div class="section-heading"><div><h2>本次处理选项</h2><p>按需要开启处理，下一次收集即可使用。</p></div></div>
         <div class="options-grid">
-          <label class="option-card"><span><strong>生成语音逐字稿</strong><small>在本机将音视频转为文字</small></span><input id="transcribe" type="checkbox" checked></label>
+          <div class="option-card transcript-card">
+            <label><strong>生成语音逐字稿</strong><input id="transcribe" type="checkbox" checked></label>
+            <fieldset id="transcription-engine" aria-label="语音识别方式" disabled>
+              <label><input type="radio" name="transcription-engine" value="local" checked>本地模型</label>
+              <label title="转写时将音频发送至 DeepSeek"><input type="radio" name="transcription-engine" value="deepseek">DeepSeek API</label>
+            </fieldset>
+          </div>
           <label class="option-card"><span><strong>图片与画面识别</strong><small>使用 DeepSeek 分析图片及视频关键帧</small></span><input id="vision" type="checkbox" checked></label>
           <label class="option-card"><span><strong>本地千问识别视频</strong><small>使用本机千问 3.8 27B VL（IQ3_S）分析视频关键帧，文字由本机 mediaocr 提取，画面不上传</small></span><input id="vision-local" type="checkbox"></label>
           <label class="option-card"><span><strong>压缩视频</strong><small>减小文件体积，保留完整时长</small></span><input id="compress" type="checkbox" checked></label>

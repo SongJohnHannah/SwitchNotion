@@ -174,6 +174,19 @@ try {
   }
   await page.locator('#settings-tab-options').click();
   assert.equal(await page.locator('#transcription-instances').count(), 0);
+  const localAsr = page.locator('#transcription-engine [value="local"]');
+  const cloudAsr = page.locator('#transcription-engine [value="deepseek"]');
+  assert.equal(await localAsr.isChecked(), true);
+  await cloudAsr.check();
+  assert.deepEqual(await page.evaluate(() => window._collectionCalls.filter(c => c.action === 'configure').at(-1).input.settings),
+    { transcriptionEngine: 'deepseek' }, 'only the transcription engine is saved immediately');
+  await page.locator('#transcribe').uncheck();
+  assert.equal(await cloudAsr.isDisabled(), true);
+  assert.equal(await localAsr.isDisabled(), true);
+  await page.locator('#transcribe').check();
+  assert.equal(await cloudAsr.isChecked(), true);
+  await localAsr.check();
+  assert.equal(await page.evaluate(() => window._collectionFixture.settings.transcriptionEngine), 'local');
   assert.equal(await page.locator('#ocr-workers').inputValue(), String(fixture.settings.ocrWorkers));
   await page.locator('#ocr-workers').selectOption('4');
   await page.locator('#save-defaults').click();

@@ -38,6 +38,43 @@ async function until(check) { for (let n = 0; n < 600; n++) { if (check()) retur
 function gate() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 const sourceDocument = url => normalizeDocument({ title: '队列样片', url, nodes: [{ kind: 'video', url: url + '/video.mp4' }] });
 
+test('collection snapshots the speech engine, reuses cloud transcripts on retry and distinguishes local duplicates', async t => {
+  const engines = [], input = 'https://example.com/speech', document = sourceDocument(input);
+  let fail = true;
+  const { service, saved } = fixture(t, { document, media: {
+    operator: {},
+    transcript: async (_asset, { engine }) => {
+      engines.push(engine);
+      return { text: '逐字稿 ' + engine, engine, ...(engine === 'local' ? { operator: { complete: true } } : {}) };
+    },
+    prepareUpload: async asset => {
+      if (fail) throw Error('上传失败');
+      return [{ path: asset.path, kind: asset.kind }];
+    }
+  } });
+  await service.configure({ transcriptionEngine: 'deepseek' });
+  const { jobs: [first] } = await service.create({ input });
+  await service.configure({ transcriptionEngine: 'local' });
+  await idle(service);
+  assert.equal(service.jobs.get(first.id).status, 'partial');
+  assert.deepEqual(engines, ['deepseek']);
+  fail = false;
+  service.retry(first.id);
+  await idle(service);
+  assert.equal(service.jobs.get(first.id).status, 'completed');
+  assert.deepEqual(engines, ['deepseek']);
+  assert.match(JSON.stringify(saved.at(-1)), /逐字稿 deepseek/);
+  const { jobs: [second] } = await service.create({ input });
+  await idle(service);
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(engines, ['deepseek', 'local']);
+  await service.configure({ transcriptionEngine: 'deepseek' });
+  assert.equal((await service.create({ input })).jobs[0].id, first.id);
+  await service.create({ input, options: { transcribe: false } });
+  await idle(service);
+  assert.deepEqual(engines, ['deepseek', 'local']);
+});
+
 test('a restored collection parent reuses its existing library and inserts a database row', async t => {
   const document = normalizeDocument({ url: 'https://example.com/restored-collection-parent', nodes: [{ kind: 'paragraph', text: '原文' }] });
   const f = fixture(t, { document }), parent = { ...f.destination, label: '收集资料' };

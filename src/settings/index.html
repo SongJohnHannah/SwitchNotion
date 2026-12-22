@@ -66,7 +66,7 @@
         <div class="page-heading"><div><span class="eyebrow">CONTENT COLLECTION</span><h1>快捷收集到 Notion</h1><p>视频、音频、图片和文章，按原文顺序保存到指定数据库或父页面。</p></div><button id="open-collection" class="button primary">打开收集窗口 ↗</button></div>
         <div id="collection-form" class="provider-card">
           <h2>默认处理选项</h2><p class="field-help">每次收集可以临时修改；已开始的任务保留提交时的选项。</p>
-          <label class="check-label"><input id="collection-transcribe" type="checkbox" checked> 视频和音频生成本地逐字稿</label>
+          <label class="check-label"><input id="collection-transcribe" type="checkbox" checked> 为视频和音频生成逐字稿（识别方式在快捷收集的「处理选项」中选择）</label>
           <label class="check-label"><input id="collection-vision" type="checkbox" checked> 默认开启 DeepSeek 图片与视频画面识别</label>
           <label class="check-label"><input id="collection-vision-local" type="checkbox"> 改用本机千问识别视频（与 DeepSeek 二选一）</label><p class="field-help">两种方式只能选一种。DeepSeek 复用本机 Key，图片或视频关键帧会发送给 DeepSeek；本机千问通过 Ollama 的 qwen3.8-27b-vl（IQ3_S）分析视频关键帧，文字由本机 mediaocr 提取、千问只描述画面，Ollama 未运行时会在识别前自动启动。图片不做画面识别。识别结果单独保存。</p>
           <label class="check-label"><input id="collection-compress" type="checkbox" checked> 压缩视频，保留完整时长</label>

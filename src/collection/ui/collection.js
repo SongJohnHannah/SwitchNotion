@@ -55,6 +55,27 @@ function setPanel(name, focus = false) {
   for (const panel of document.querySelectorAll('[data-panel]')) panel.hidden = panel.dataset.panel !== name;
   if (expanded && name === 'destination') void loadWorkspaces().catch(() => {});
 }
+// The engine is saved independently. New tasks inherit it from the service,
+// while selecting items in an existing preview keeps that task's engine.
+const transcriptionEngine = $('transcription-engine');
+function showTranscriptionEngine(engine) {
+  transcriptionEngine.querySelector(engine === 'deepseek' ? '[value="deepseek"]' : '[value="local"]').checked = true;
+  transcriptionEngine.disabled = !$('transcribe').checked;
+}
+$('transcribe').addEventListener('change', () => { transcriptionEngine.disabled = !$('transcribe').checked; });
+transcriptionEngine.addEventListener('change', async event => {
+  const engine = event.target.value;
+  const previous = state.settings.transcriptionEngine;
+  transcriptionEngine.disabled = true;
+  try {
+    await request('configure', { settings: { transcriptionEngine: engine } });
+    state.settings.transcriptionEngine = engine;
+  } catch {
+    showTranscriptionEngine(previous);
+  } finally {
+    transcriptionEngine.disabled = !$('transcribe').checked;
+  }
+});
 function readOptions() {
   return { transcribe: $('transcribe').checked, vision: $('vision').checked || $('vision-local').checked,
     visionEngine: $('vision-local').checked ? 'local' : 'deepseek', denseOcr: $('dense-ocr').checked, compress: $('compress').checked, keepLocal: !$('delete-local').checked,
@@ -65,6 +86,7 @@ function showOptions(options) { $('vision').checked = options.vision && options.
   $('dense-ocr').checked = options.denseOcr;
   $('ocr-workers').value = String(options.ocrWorkers || 1);
   for (const id of ['transcribe', 'compress']) $(id).checked = options[id]; $('delete-local').checked = !options.keepLocal; $('quality').value = options.quality;
+  showTranscriptionEngine(options.transcriptionEngine);
   for (const input of $('type-options').querySelectorAll('input')) input.checked = options.types.includes(input.value); }
 async function refresh() {
   const next = await request('state'), first = !state, previousError = state?.shortcutError || state?.configError; state = next;

@@ -8,6 +8,7 @@ const { mediaKinds } = require('./model.cjs');
 const { organizeOcr } = require('./ocr-text.cjs');
 const { verificationTargets, verificationResult } = require('./frame-verification.cjs');
 const { GpuOperatorClient } = require('../speech/operator-client.cjs');
+const { DeepSeekAsr } = require('../speech/deepseek-asr.cjs');
 const { MAX_OUTPUT_TOKENS } = require('../provider.cjs');
 const { downloadError } = require('./download-error.cjs');
 function clock(value) { const match = String(value).match(/(\d+):(\d+):(\d+(?:\.\d+)?)/); return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0; }
@@ -217,10 +218,46 @@ class CollectionMedia {
       ...(forceKeyframeSeconds !== undefined ? { forceKeyframeSeconds: result.nvenc.forceKeyframeSeconds } : {}), accepted: bytes < before.size,
       note: quality === 'original' ? 'original 表示保持原尺寸，采用有损 NVENC 编码，并非无损。' : '采用有损 NVENC 编码；原片与转码记录保留。' };
   }
-  async transcript(asset, { signal, progress = () => {}, directory, language = 'auto', profile = 'winner', allowExperimental = false } = {}) {
+  async deepseekTranscript(asset, { signal, progress }) {
+    const asr = new DeepSeekAsr({ root: this.root, fetchImpl: this.fetchImpl });
+    if (!asr.keyConfigured) throw Error('未配置 DeepSeek API Key。');
+    if (!Number.isFinite(asset.duration) || asset.duration <= 0) throw Error('无法确认音频时长。');
+    const seconds = 60, count = Math.ceil(asset.duration / seconds), paragraphs = [];
+    for (let i = 0; i < count; i++) {
+      signal?.throwIfAborted();
+      progress(`正在生成逐字稿（DeepSeek）：第 ${i + 1} / ${count} 段…`);
+      const start = i * seconds;
+      // Keep only one mono audio segment in memory. Quantize before float
+      // conversion so decoder peaks stay within the speech client's PCM range.
+      const { stdout: pcm } = await this.runMedia(this.ffmpeg(), [
+        '-hide_banner', '-loglevel', 'error', '-ss', String(start), ...inputArgs(asset.path),
+        '-t', String(Math.min(seconds, asset.duration - start)), '-map', '0:a:0', '-vn',
+        '-af', 'aformat=sample_fmts=s16:sample_rates=16000:channel_layouts=mono', '-f', 'f32le', 'pipe:1'
+      ], { signal, binaryOutput: true, maxBytes: seconds * 16000 * 4 });
+      signal?.throwIfAborted();
+      // Container duration can include encoder padding or video past the last audio frame.
+      if (!pcm.length && i > 0 && i === count - 1) break;
+      const { text } = await asr.transcribeDetailed({ pcm, signal });
+      signal?.throwIfAborted();
+      if (transcriptQualityIssue(text)) throw Error('DeepSeek 转写结果异常。');
+      if (text) paragraphs.push(text);
+    }
+    return { text: paragraphs.join('\n\n'), note: paragraphs.length ? '' : '未识别到清晰语音。', engine: 'deepseek', device: 'cloud' };
+  }
+  async transcript(asset, { signal, progress = () => {}, directory, language = 'auto', profile = 'winner', allowExperimental = false, engine = 'local' } = {}) {
     signal?.throwIfAborted();
     if (!asset.audio && asset.kind !== 'audio') return { text: '', note: '此媒体没有音轨。' };
     if (directory && !path.isAbsolute(directory)) throw Error('转写记录目录须为绝对路径。');
+    if (engine === 'deepseek') {
+      try { return await this.deepseekTranscript(asset, { signal, progress }); }
+      catch {
+        signal?.throwIfAborted();
+        // Discard partial cloud text. Both local backends own the whole file.
+        const report = progress;
+        progress = message => report('DeepSeek 转写未完成，已切换到本地。' + message);
+        progress('正在重新转写完整音频…');
+      }
+    }
     if (this.platform === 'darwin') return require('./macos-transcript.cjs').transcribeMacMedia(this, asset, { signal, progress, directory, language });
     progress('正在准备独立 GPU 逐字稿…');
     const result = await this.operator.transcribeFile({ source: asset.path, outputDirectory: directory, language, profile, allowExperimental, signal,
