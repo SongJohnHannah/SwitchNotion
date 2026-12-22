@@ -112,7 +112,13 @@ class UpdateService {
       const checkOnly = plan.local || !plan.available && !await this.needsClientRestart();
       if (this.isBusy()) throw Error('请先结束正在进行的录音或任务，再点击更新。');
       if (checkOnly) {
-        const message = (plan.local ? '保留本地代码，未拉取更新。' : '代码已是最新。') +
+        const retry = !target && !plan.local && checklist.retryPlan(checklist.readChecklist(this.root), probes);
+        if (retry && !retry.count) {
+          this.clientUpdates.save('checked', retry.message, plan, 100);
+          this.updating = false;
+          return { ok: true, result: { message: retry.message } };
+        }
+        const message = retry ? retry.message : (plan.local ? '保留本地代码，未拉取更新。' : '代码已是最新。') +
           (target ? '测试通过后将原型升级至 ' + target + ' 并重启。' : '正在检测当前版本。');
         this.clientUpdates.save('testing', message, plan, 0);
         await this.startWorker(plan.local ? 'client-local' : 'client-check', revisions);

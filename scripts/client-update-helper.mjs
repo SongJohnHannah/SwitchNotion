@@ -24,18 +24,30 @@ export async function applyClientUpdate({ project, root, plan, client = new clie
   checkOnly = false, local = false, external, validate, target,
   start = (checking, version) => startProject(project, root, checking, version), runTests = runProjectTests, beforeRestart, parentStillRunning = () => false }) {
   const restart = !checkOnly || !!target;
-  let changed = false, release, report;
+  let changed = false, release, report, retry;
   try {
     updatePlatform();
     release = launchLock(root);
-    report = checklist.beginChecklist(root, plan);
-    report.worker = process.pid;
-    checklist.saveChecklist(root, report);
     if (checkOnly) {
       if (plan.before !== plan.after || (await client.inspect()).head !== plan.after) throw Error('版本发生变化，请重新检测。');
-    } else { await client.apply(plan); changed = true; }
-    client.save('testing', target ? '正在测试，通过后将原型升级至 ' + target + '…' : '正在运行更新后的测试…', plan, 60);
-    const tests = await runTests({ project, root, onGroup(id, state) {
+      if (!local && !target) {
+        const previous = checklist.readChecklist(root);
+        retry = checklist.retryPlan(previous, external);
+        if (!retry.count) {
+          client.save('checked', retry.message, plan, 100);
+          release();
+          return true;
+        }
+        // Only carry successful results forward within the same checkout and OS.
+        if (previous?.target === plan.after && previous.platform === process.platform) report = previous;
+      }
+    }
+    report ||= checklist.beginChecklist(root, plan);
+    report.worker = process.pid;
+    checklist.saveChecklist(root, report);
+    if (!checkOnly) { await client.apply(plan); changed = true; }
+    client.save('testing', retry ? retry.message : target ? '正在测试，通过后将原型升级至 ' + target + '…' : '正在运行更新后的测试…', plan, 60);
+    const tests = retry && !retry.groups.size ? { ok: true } : await runTests({ project, root, groupIds: retry?.groups, onGroup(id, state) {
       const row = report.rows.find(item => item.id === id);
       checklist.recordResult(row, state);
       checklist.saveChecklist(root, report);
@@ -73,14 +85,15 @@ export async function applyClientUpdate({ project, root, plan, client = new clie
   }
   // Optional services or an unavailable device cannot undo a healthy launch.
   try {
-    if (validate) {
-      client.save('testing', '正在检查运行副本、网页脚本和本机功能…', plan, 90);
-      await validate({ project, root, report, external });
+    if (validate && (!retry || retry.checks.size)) {
+      client.save('testing', retry ? retry.message : '正在检查运行副本、网页脚本和本机功能…', plan, 90);
+      await validate({ project, root, report, external, only: retry?.checks });
     }
     const failed = report.rows.filter(row => row.unresolved || row.manual === 'failed').length;
     const waiting = report.rows.filter(row => row.auto === 'waiting').length;
     const prefix = local ? '本地代码已保留，未拉取更新。' : checkOnly ? '代码已是最新。' : '已更新至 ' + plan.after.slice(0, 7) + '。';
-    client.save(restart ? 'applied' : 'checked', prefix + (target ? '原型已升级至 ' + target + '。' : '') + '检测完成，请查看功能清单。' +
+    client.save(restart ? 'applied' : 'checked', prefix + (target ? '原型已升级至 ' + target + '。' : '') +
+      (retry ? '已复测 ' + retry.count + ' 项。' : '检测完成，请查看功能清单。') +
       (failed ? '有待修复项。' : '') + (waiting ? '有待复测项。' : ''), plan, 100);
     return true;
   } catch {

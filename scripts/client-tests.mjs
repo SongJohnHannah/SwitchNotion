@@ -44,12 +44,12 @@ export async function prepareTestAssets(project, fetchImpl = fetch, timeout = 20
 }
 
 export async function runProjectTests({ project, root, timeoutMs = 3600000, perTestMs = 900000, spawnImpl = spawn, onGroup,
-  concurrency = updateConcurrency() } = {}) {
+  concurrency = updateConcurrency(), groupIds } = {}) {
   const files = testFiles(project);
   if (!files.length) return { ok: false, missing: true };
   fs.mkdirSync(root, { recursive: true });
   const log = path.join(root, 'client-update-tests.log');
-  const descriptor = fs.openSync(log, 'w', 0o600);
+  const descriptor = fs.openSync(log, groupIds ? 'a' : 'w', 0o600);
   const env = { ...process.env };
   // The updater worker carries launch flags that must not steer the test run.
   for (const key of Object.keys(env)) if (key.startsWith('NOTION_SWITCH_')) delete env[key];
@@ -58,10 +58,12 @@ export async function runProjectTests({ project, root, timeoutMs = 3600000, perT
   env.NODE_NO_WARNINGS = '1';
   if (onGroup) env.NOTION_SWITCH_TEST_ROOT = root;
   const deadline = Date.now() + timeoutMs;
-  const groups = onGroup ? checklist.testGroups(files.filter(file => !gpuTests.includes(path.basename(file)))) :
+  const groups = onGroup || groupIds ? checklist.testGroups(files.filter(file => !gpuTests.includes(path.basename(file))))
+    .filter(group => !groupIds || groupIds.has(group.id)) :
     [{ id: 'all', name: 'All tests', files }];
   let ok = true, lastCode = 0, timedOut = false;
   try {
+    if (groupIds) fs.writeSync(descriptor, '\n复测 · ' + new Date().toISOString() + '\n');
     if (onGroup) {
       const missing = await prepareTestAssets(project, fetch, Math.max(1, Math.min(20000, deadline - Date.now())));
       if (missing.length) fs.writeSync(descriptor, '未取得已核对的公开脚本样本 · ' + missing.join('、') + '\n');

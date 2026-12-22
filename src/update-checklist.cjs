@@ -66,7 +66,29 @@ const scripts = {
 };
 for (const [asset, name] of Object.entries(scripts)) diagnostics.push([asset, '脚本回放 · ' + name]);
 
+// A past opt-in never authorizes another billable call or workspace write.
+function retryPlan(report, external) {
+  const groups = new Set(), checks = new Set();
+  if (external === 'ai' || external === 'both') checks.add('ai');
+  if (external === 'page' || external === 'both') checks.add('page');
+  let manual = false, optIn = false;
+  for (const row of report?.rows || []) {
+    if (row.manual === 'failed') manual = true;
+    if (!row.unresolved && row.auto !== 'failed') continue;
+    if (row.id === 'ai' || row.id === 'page') {
+      if (!checks.has(row.id)) optIn = true;
+    } else if (features.some(([id]) => id === row.id)) groups.add(row.id);
+    else if (diagnostics.some(([id]) => id === row.id)) checks.add(row.id);
+  }
+  const count = groups.size + checks.size;
+  const message = '代码已是最新。' + (count ? '正在复测 ' + count + ' 项。' :
+    manual || optIn ? '没有可自动复测的项目。' : '无需复测。') +
+    (manual ? '手动验收失败项请重新实测。' : '') + (optIn ? '如需复测真实 AI 或页面写入，请重新勾选。' : '');
+  return { groups, checks, count, message };
+}
+
 function recordResult(row, state) {
+  if (row.auto === 'failed' && !row.unresolved) row.unresolved = row.detail || '上次检查失败';
   if (state.auto === 'failed') row.unresolved = state.detail || '检查失败';
   if (state.auto === 'passed') {
     delete row.unresolved;
@@ -100,4 +122,4 @@ function markChecklist(root, { reportId, featureId, status }, last) {
   return report;
 }
 
-module.exports = { scripts, selectionCheck, recordResult, testGroups, readChecklist, saveChecklist, beginChecklist, markChecklist };
+module.exports = { scripts, selectionCheck, recordResult, testGroups, retryPlan, readChecklist, saveChecklist, beginChecklist, markChecklist };

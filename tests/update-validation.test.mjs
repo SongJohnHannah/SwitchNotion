@@ -7,7 +7,7 @@ import checklist from '../src/update-checklist.cjs';
 import { UpdateService } from '../src/update-service.cjs';
 import { applyClientUpdate } from '../scripts/client-update-helper.mjs';
 import { waitForRuntime } from '../scripts/runtime-health.mjs';
-import { retryGpu, waitForRenderer, probeRenderer, probeSelection, recordingResult, validateRendererChecks } from '../scripts/update-validation.mjs';
+import { retryGpu, waitForRenderer, probeRenderer, probeSelection, recordingResult, validateRendererChecks, validateUpdate } from '../scripts/update-validation.mjs';
 
 test('recording requires positive proof from the same running process even with all three assets', async () => {
   const state = { pid: 123, compatibility: { unsupportedAssets: [] },
@@ -31,6 +31,78 @@ function fixture(t) {
   const head = 'a'.repeat(40);
   return { root, plan: { before: head, after: head } };
 }
+
+test('retry scope keeps unconfirmed failures but ignores skips, pending rows and old external permissions', t => {
+  const { root, plan } = fixture(t);
+  const report = checklist.beginChecklist(root, plan);
+  const row = id => report.rows.find(item => item.id === id);
+  row('chat').auto = 'partial';
+  row('meeting').auto = 'skipped';
+  row('python').auto = 'waiting';
+  row('recording').auto = 'failed';
+  checklist.recordResult(row('recording'), { auto: 'running' });
+  checklist.recordResult(row('recording'), { auto: 'skipped' });
+  row('ai').auto = 'failed';
+  row('page').manual = 'failed';
+  row('files').auto = 'failed';
+  const retry = checklist.retryPlan(report, 'page');
+  assert.deepEqual(retry.groups, new Set(['files']));
+  assert.deepEqual(retry.checks, new Set(['page', 'recording']));
+  assert.equal(retry.count, 3);
+  assert.equal(checklist.retryPlan(null).count, 0);
+  assert.deepEqual(checklist.retryPlan(null, 'both').checks, new Set(['ai', 'page']));
+});
+
+test('current version runs only the failed test group and preserves other results and the previous log', async t => {
+  const { root, plan } = fixture(t);
+  const report = checklist.beginChecklist(root, plan);
+  const chat = report.rows.find(row => row.id === 'chat');
+  checklist.recordResult(chat, { auto: 'failed', failed: 1 });
+  Object.assign(report.rows[0], { auto: 'passed', manual: 'passed', passed: 42 });
+  checklist.saveChecklist(root, report);
+  const log = path.join(root, 'client-update-tests.log');
+  fs.writeFileSync(log, 'previous log\n');
+  fs.mkdirSync(path.join(root, 'tests'));
+  fs.writeFileSync(path.join(root, 'tests/provider.test.mjs'), "import test from 'node:test'; test('retry chat', () => {});");
+  fs.writeFileSync(path.join(root, 'tests/meeting-summary.test.mjs'), "throw Error('wrong group')");
+  const client = { inspect: async () => ({ head: plan.after }), save() {} };
+  const run = () => applyClientUpdate({ project: root, root, plan, client, checkOnly: true,
+    validate: () => assert.fail('No device checks requested') });
+  assert.equal(await run(), true);
+  const saved = checklist.readChecklist(root);
+  assert.deepEqual(saved.rows.filter(row => row.id !== 'chat'), report.rows.filter(row => row.id !== 'chat'));
+  assert.equal(saved.rows.find(row => row.id === 'chat').auto, 'passed');
+  const output = fs.readFileSync(log, 'utf8');
+  assert.match(output, /previous log[\s\S]+retry chat/);
+  assert.doesNotMatch(output, /wrong group/);
+  assert.equal(await run(), true);
+  assert.equal(fs.readFileSync(log, 'utf8'), output);
+});
+
+test('current version retries only the failed live diagnostic without Node tests or unrelated probes', async t => {
+  const { root, plan } = fixture(t);
+  const report = checklist.beginChecklist(root, plan);
+  const row = report.rows.find(row => row.id === 'selection-popup');
+  checklist.recordResult(row, { auto: 'failed' });
+  row.manual = 'failed';
+  checklist.saveChecklist(root, report);
+  fs.writeFileSync(path.join(root, 'control.json'), JSON.stringify({ pid: 123, token: 'a'.repeat(64), port: 3210 }));
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(new URL(url).pathname);
+    return Response.json({ pid: 123, appReady: true, state: 'ready', compatibility: { unsupportedAssets: [] } });
+  });
+  const client = { inspect: async () => ({ head: plan.after }), save() {} };
+  assert.ok(await applyClientUpdate({ project: root, root, plan, client, checkOnly: true,
+    runTests: () => assert.fail('no full run'), validate: validateUpdate }));
+  assert.deepEqual(calls, ['/status', '/selection/check', '/status']);
+  const saved = checklist.readChecklist(root);
+  assert.deepEqual(saved.rows.filter(r => r.id !== row.id), report.rows.filter(r => r.id !== row.id));
+  const retry = saved.rows.find(r => r.id === row.id);
+  assert.equal(retry.auto, 'passed');
+  assert.equal(retry.manual, 'failed');
+  assert.equal(retry.unresolved, undefined);
+});
 
 test('failed auto and manual checks survive retries, skips, partial results and version changes independently', t => {
   const { root, plan } = fixture(t);
@@ -71,7 +143,7 @@ test('dirty code only starts checks and forwards explicitly chosen live probes',
 test('local verification runs diagnostics even after failed tests and never applies or restores code', async t => {
   const { root, plan } = fixture(t);
   const client = { inspect: async () => ({ head: plan.after }), save(state) { this.state = state; } };
-  const ok = await applyClientUpdate({ project: root, root, plan, client, checkOnly: true,
+  const ok = await applyClientUpdate({ project: root, root, plan, client, checkOnly: true, local: true,
     start: () => assert.fail('no restart'),
     runTests: async ({ onGroup }) => { onGroup('chat', { auto: 'failed' }); return { ok: false }; },
     validate: async ({ report, external }) => {

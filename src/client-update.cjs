@@ -42,7 +42,7 @@ class ClientUpdate {
     const last = this.last();
     try {
       const { head } = await this.inspect();
-      return { supported: true, revision: head.slice(0, 7), message: '点击更新会检查最新代码并运行测试，有更新时自动重启。', last };
+      return { supported: true, revision: head.slice(0, 7), message: '已是最新时只复测失败项和本次勾选的检查。有更新时，测试通过后自动重启。', last };
     } catch (error) { return { supported: false, message: error.message, last }; }
   }
   async prepare() {

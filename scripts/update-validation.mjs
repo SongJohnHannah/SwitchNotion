@@ -69,8 +69,9 @@ export async function checkGpu(project, root) {
   return '真实 CUDA 推理、连续停止、双语切换通过';
 }
 
-function runner(root, report) {
+function runner(root, report, only) {
   return async (id, check, error = '检查未通过，请核对本机环境后重试') => {
+    if (only && !only.has(id)) return;
     const row = report.rows.find(item => item.id === id);
     const save = state => {
       if (checklist.readChecklist(root)?.id !== report.id) throw Error('检测已被替换');
@@ -239,10 +240,10 @@ export function recordingResult(live) {
 }
 
 // A targeted retry must leave the other checklist rows and manual results intact.
-export async function validateRendererChecks({ root, report }, read = probe => status(root, probe)) {
-  const check = runner(root, report);
+export async function validateRendererChecks({ root, report, only }, read = probe => status(root, probe)) {
+  const check = runner(root, report, only);
   const [id, name, scenario] = checklist.selectionCheck;
-  if (!report.rows.some(row => row.id === id)) report.rows.splice(report.rows.findIndex(row => row.id === 'recording'), 0,
+  if ((!only || only.has(id)) && !report.rows.some(row => row.id === id)) report.rows.splice(report.rows.findIndex(row => row.id === 'recording'), 0,
     { id, name, scenario, auto: 'pending', manual: 'pending' });
   let live;
   await runChecks([
@@ -267,10 +268,10 @@ export function speedResult(timing) {
 }
 
 // Once startup is checked, poll the live workspace while independent checks run.
-export async function validateDesktop({ project, root, report }, extraChecks = []) {
-  const check = runner(root, report);
+export async function validateDesktop({ project, root, report, only }, extraChecks = []) {
+  const check = runner(root, report, only);
   const { win } = updatePlatform();
-  if (!report.rows.some(row => row.id === 'speed')) {
+  if ((!only || only.has('speed')) && !report.rows.some(row => row.id === 'speed')) {
     report.rows.splice(report.rows.findIndex(row => row.id === 'startup') + 1, 0,
       { id: 'speed', name: '启动与加载速度', auto: 'pending', manual: 'pending' });
   }
@@ -298,15 +299,15 @@ export async function validateDesktop({ project, root, report }, extraChecks = [
     if (issues.length) return { auto: result.ok ? 'partial' : 'failed', detail: issues.map(item => item.id).join('、') };
     return result.checks.length + ' 项通过';
   });
-  const replays = Object.entries(checklist.scripts).map(([asset, name]) => {
+  const replays = Object.entries(checklist.scripts).filter(([asset]) => !only || only.has(asset)).map(([asset, name]) => {
     if (!report.rows.some(row => row.id === asset)) report.rows.push({ id: asset, name: '脚本回放 · ' + name, auto: 'pending', manual: 'pending' });
     return () => check(asset, () => replay(project, asset), asset + ' 接入校验失败');
   });
-  await runChecks([() => validateWorkspace(root, report, check), ...extraChecks, disk, environment, ...replays]);
+  await runChecks([() => validateWorkspace(root, report, check, only), ...extraChecks, disk, environment, ...replays]);
 }
 
-async function validateWorkspace(root, report, check) {
-  await validateRendererChecks({ root, report });
+async function validateWorkspace(root, report, check, only) {
+  await validateRendererChecks({ root, report, only });
   let live;
   await check('web', async () => {
     // The popup may finish loading scripts after the speech probe returns.
@@ -316,6 +317,7 @@ async function validateWorkspace(root, report, check) {
     return adaptedAssets.length ? '已接入 ' + adaptedAssets.length + ' 个已加载脚本' : skip('尚未加载工作区脚本');
   });
   await check('speed', async () => {
+    live ||= await status(root);
     let sample = live;
     for (let n = 0; n < 20 && sample?.launchTiming && sample.launchTiming.contentMs == null; n++) {
       await sleep(1000);
@@ -404,8 +406,8 @@ async function validateSpeech(project, root, platform, check) {
   });
 }
 
-export async function validateUpdate({ project, root, report, external }) {
-  const check = runner(root, report);
+export async function validateUpdate({ project, root, report, external, only }) {
+  const check = runner(root, report, only);
   const platform = updatePlatform();
   const electron = () => check('electron', async () => {
     const file = path.join(project, 'scripts/check-collection-electron.mjs');
@@ -420,7 +422,7 @@ export async function validateUpdate({ project, root, report, external }) {
     assert.match(result.pages[0].text.replace(/\s/g, ''), /NOTIONTEST748/i);
     return '图片文字核对通过';
   });
-  await validateDesktop({ project, root, report }, [
+  await validateDesktop({ project, root, report, only }, [
     () => validateSpeech(project, root, platform, check),
     () => check('browser', progress => checkCollectionBrowser(project, root, { progress }), '浏览器收集窗口检查失败，请检查 Chrome 或 Edge 和 Playwright Core'),
     () => check('transcriber', () => checkTranscriber(project)),
