@@ -9,7 +9,7 @@ import { checkAiRuntime } from '../scripts/check-ai-runtime.mjs';
 const sourceFiles = ['desktop-hook.cjs', 'client-compat.cjs', 'native-inline.cjs', 'native-mock.cjs', 'compat/inline-documents.cjs'];
 function fixture(t, id = 'darwin', explicit = true) {
   const parent = path.resolve('.notion-switch'), base = fs.mkdtempSync(path.join(parent, 'test-ai-runtime-'));
-  t.after(() => { assert.equal(path.dirname(base), parent); fs.rmSync(base, { recursive: true, force: true }); });
+  t.after(() => { assert.equal(path.dirname(base), parent); fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }); });
   const projectDirectory = path.join(base, '项目 空格'), root = explicit ? path.join(base, '用户 甲', 'Library', 'Application Support', 'Switch Notion') : path.join(projectDirectory, '.notion-switch', ...(id === 'darwin' ? ['mac-arm64'] : []));
   const platform = platformModule.createDesktopPlatform({ id, arch: id === 'darwin' ? 'arm64' : 'x64', env: {}, home: base, execFileSync: () => assert.fail('No system commands') });
   const target = path.join(platform.runtimeLayout(path.join(root, 'runtime')).resources, 'notion-switch');
@@ -37,18 +37,19 @@ test('Mac source mode defaults to its own mac-arm64 state instead of the Windows
   assert.equal((await checkAiRuntime({ ...args, env: { NOTION_SWITCH_ROOT: root } })).ok, true);
 });
 
-function macSnapshot(t) {
+async function macSnapshot(t) {
   const f = fixture(t), loader = 'macos-adapter-loader.cjs';
   const staging = path.join(f.root, 'staging');
   f.write(f.source, loader, 'signed loader');
   f.write(f.projectDirectory, 'scripts/desktop-compat.mjs', 'compatibility');
-  fs.cpSync(f.source, path.join(staging, 'src'), { recursive: true });
+  // Node 22.22.3 on Windows can crash in cpSync on these Unicode paths.
+  await fs.promises.cp(f.source, path.join(staging, 'src'), { recursive: true });
   f.write(staging, 'desktop-compat.mjs', 'compatibility');
   const adapterHash = macAdapter.adapterDigest(staging);
   const snapshot = path.join(f.root, 'adapters', adapterHash);
-  fs.mkdirSync(path.dirname(snapshot));
-  fs.renameSync(staging, snapshot);
-  fs.rmSync(f.target, { recursive: true });
+  // Windows may temporarily deny renaming a newly populated directory.
+  await fs.promises.cp(staging, snapshot, { recursive: true });
+  fs.rmSync(f.target, { recursive: true, maxRetries: 5 });
   f.write(f.target, loader, 'signed loader');
   const prepared = { platform: 'darwin', runtime: path.join(f.root, 'runtime'), adapterHash,
     macBootstrapHash: createHash('sha256').update('signed loader').digest('hex') };
@@ -57,7 +58,7 @@ function macSnapshot(t) {
 }
 
 test('Mac checks the selected snapshot, its compatibility script and the separately bundled loader', async t => {
-  const f = macSnapshot(t);
+  const f = await macSnapshot(t);
   const report = await checkAiRuntime(f);
   assert.equal(report.ok, true);
   assert.equal(report.identical, sourceFiles.length + 7);
@@ -70,8 +71,10 @@ test('Mac checks the selected snapshot, its compatibility script and the separat
 });
 
 test('Mac never falls back to bundled files for an invalid snapshot or version pointer', async t => {
-  const f = macSnapshot(t);
-  fs.cpSync(f.source, f.target, { recursive: true });
+  const f = await macSnapshot(t);
+  await fs.promises.cp(f.source, f.target, { recursive: true });
+  // The bundled copy must be a viable fallback for this test to catch accidental use.
+  assert.deepEqual(fs.readFileSync(path.join(f.target, 'desktop-hook.cjs')), fs.readFileSync(path.join(f.source, 'desktop-hook.cjs')));
   f.write(f.snapshot, 'src/desktop-hook.cjs', 'tampered hook');
   const damaged = await checkAiRuntime(f);
   assert.equal(damaged.ok, false);
