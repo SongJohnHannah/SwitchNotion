@@ -187,11 +187,13 @@ const recordingRoles = { transportReady: '音频传输', lifecycleReady: '录音
 const missingRoles = speech => Object.keys(recordingRoles).filter(key => !speech?.[key]);
 const selectionAsset = asset => popupAsset.test(asset) || loaderAsset.test(asset);
 const speechBlocked = live => live.compatibility.unsupportedAssets.some(asset => !selectionAsset(asset));
+// The window can be visible well before its lazy workspace modules are ready.
+const rendererTimeout = 90000, retryInterval = 5000;
 
 export async function probeSelection(read, delay = sleep) {
   const before = await read();
   const reasons = { menu: '选区菜单未接入', loader: '新版浮窗加载入口未接入', popup: '新版浮窗或输入框未接入' };
-  const deadline = Date.now() + 30000;
+  const deadline = Date.now() + rendererTimeout;
   for (let attempt = 0; ; attempt++) {
     const probe = await read('selection').catch(() => null);
     const live = await read();
@@ -199,8 +201,8 @@ export async function probeSelection(read, delay = sleep) {
     const unsupported = live.compatibility.unsupportedAssets.filter(selectionAsset);
     if (unsupported.length) return fail('浮窗脚本未适配 · ' + unsupported.join('、'));
     if (probe?.state === 'ready') return '已验证当前页面的选区菜单、新版浮窗组件和输入框，未发送内容';
-    if (attempt >= 6 || Date.now() >= deadline) return fail(reasons[probe?.state] || '未能在工作区页面加载并验证新版浮窗');
-    await delay(2000);
+    if (attempt >= rendererTimeout / retryInterval || Date.now() >= deadline) return fail(reasons[probe?.state] || '未能在工作区页面加载并验证新版浮窗');
+    await delay(retryInterval);
   }
 }
 
@@ -214,15 +216,40 @@ export async function probeRenderer(read) {
 }
 
 export async function waitForRenderer(read, delay = sleep) {
-  const deadline = Date.now() + 90000;
+  const deadline = Date.now() + rendererTimeout;
   let live = await read();
-  for (let attempt = 0; attempt < 18; attempt++) {
+  for (let attempt = 0; attempt < rendererTimeout / retryInterval; attempt++) {
     const speech = live.speech?.native;
     if (speechBlocked(live) || !speech?.enabled ||
         (!missingRoles(speech).length && live.rendererVerified !== false) || Date.now() >= deadline) break;
-    await delay(5000);
+    await delay(retryInterval);
     live = await read();
   }
+  return live;
+}
+
+export function recordingResult(live) {
+  if (!live?.speech?.native) return fail('无法读取原型录音状态');
+  const speech = live.speech.native;
+  if (!speech.enabled) return skip('未开启原生语音');
+  const missing = missingRoles(speech);
+  if (missing.length) return fail('尚未就绪 · ' + missing.map(key => recordingRoles[key]).join('、'));
+  if (!live.rendererVerified) return fail('未能在同一工作区页面验证录音组件和输入模式');
+  return '已验证同一页面的录音、停止、尾音编码队列与排空接口，未采集音频';
+}
+
+// A targeted retry must leave the other checklist rows and manual results intact.
+export async function validateRendererChecks({ root, report }, read = probe => status(root, probe)) {
+  const check = runner(root, report);
+  const [id, name, scenario] = checklist.selectionCheck;
+  if (!report.rows.some(row => row.id === id)) report.rows.splice(report.rows.findIndex(row => row.id === 'recording'), 0,
+    { id, name, scenario, auto: 'pending', manual: 'pending' });
+  await check(id, () => probeSelection(read), '无法读取客户端的选区浮窗状态');
+  let live;
+  await check('recording', async () => {
+    live = await waitForRenderer(() => probeRenderer(read));
+    return recordingResult(live);
+  }, '无法读取原型录音状态');
   return live;
 }
 
@@ -245,9 +272,8 @@ export async function validateDesktop({ project, root, report }) {
     report.rows.splice(report.rows.findIndex(row => row.id === 'startup') + 1, 0,
       { id: 'speed', name: '启动与加载速度', auto: 'pending', manual: 'pending' });
   }
-  let live;
   await check('startup', async () => {
-    live = await status(root);
+    const live = await status(root);
     const saved = JSON.parse(fs.readFileSync(path.join(root, 'prepared.json')));
     assert.ok(!saved.pendingValidation && live.windows.some(w => !w.destroyed && !w.quickSearch));
     return saved.version + ' · 进程和工作区就绪';
@@ -274,25 +300,12 @@ export async function validateDesktop({ project, root, report }) {
     if (!report.rows.some(row => row.id === asset)) report.rows.push({ id: asset, name: '脚本回放 · ' + name, auto: 'pending', manual: 'pending' });
     await check(asset, () => replay(project, asset), asset + ' 接入校验失败');
   }
-  const [id, name, scenario] = checklist.selectionCheck;
-  if (!report.rows.some(row => row.id === id)) report.rows.splice(report.rows.findIndex(row => row.id === 'recording'), 0,
-    { id, name, scenario, auto: 'pending', manual: 'pending' });
-  await check(id, () => probeSelection(probe => status(root, probe)), '无法读取客户端的选区浮窗状态');
-  await check('web', async () => {
-    live = undefined;
-    live = await waitForRenderer(() => probeRenderer(probe => status(root, probe)));
+  const live = await validateRendererChecks({ root, report });
+  await check('web', () => {
+    if (!live) return fail('无法读取工作区脚本状态');
     const { unsupportedAssets, adaptedAssets } = live.compatibility;
     if (unsupportedAssets.length) return fail('未适配 · ' + unsupportedAssets.slice(0, 10).join('、'));
     return adaptedAssets.length ? '已接入 ' + adaptedAssets.length + ' 个已加载脚本' : skip('尚未加载工作区脚本');
-  });
-  await check('recording', () => {
-    if (!live?.speech?.native) return fail('无法读取原型录音状态');
-    const speech = live.speech.native;
-    if (!speech.enabled) return skip('未开启原生语音');
-    const missing = missingRoles(speech);
-    if (missing.length) return fail('尚未就绪 · ' + missing.map(key => recordingRoles[key]).join('、'));
-    if (!live.rendererVerified) return fail('未能在同一工作区页面验证录音组件和输入模式');
-    return '已验证同一页面的录音、停止、尾音编码队列与排空接口，未采集音频';
   });
   await check('speed', async () => {
     let sample = live;

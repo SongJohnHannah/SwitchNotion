@@ -255,9 +255,9 @@ test('legacy Writer is never wrapped and changed current popup assets cannot sil
   }
 });
 
-const file = new URL('../research/.public-assets/' + asset, import.meta.url);
-test('current public Writer builds the selection chat from its native export', { skip: !fs.existsSync(file) && 'public fixture not cached' }, async () => {
-  const result = await adaptResponse(new Response(fs.readFileSync(file)), asset);
+for (const writer of [asset, 'AgentServiceWriterPopup-5c9063f9b5aa1025.js'])
+test(writer + ' builds the selection chat from its native export', { skip: !fs.existsSync('research/.public-assets/' + writer) && 'public fixture not cached' }, async () => {
+  const result = await adaptResponse(new Response(fs.readFileSync('research/.public-assets/' + writer)), writer);
   assert.ok(result?.changed);
   const { context, checkChat } = writerFixture();
   vm.runInContext(await result.response.text(), context);

@@ -7,7 +7,7 @@ import checklist from '../src/update-checklist.cjs';
 import { UpdateService } from '../src/update-service.cjs';
 import { applyClientUpdate } from '../scripts/client-update-helper.mjs';
 import { waitForRuntime } from '../scripts/runtime-health.mjs';
-import { retryGpu, waitForRenderer, probeRenderer, probeSelection } from '../scripts/update-validation.mjs';
+import { retryGpu, waitForRenderer, probeRenderer, probeSelection, recordingResult, validateRendererChecks } from '../scripts/update-validation.mjs';
 
 test('recording requires positive proof from the same running process even with all three assets', async () => {
   const state = { pid: 123, compatibility: { unsupportedAssets: [] },
@@ -17,8 +17,10 @@ test('recording requires positive proof from the same running process even with 
     { pid: ++calls === 1 ? 999 : 123, ready: true } : state), async () => {});
   assert.equal(calls, 2);
   assert.equal(live.rendererVerified, true);
+  assert.match(recordingResult(live), /未采集音频/);
   const rejected = await probeRenderer(async probe => { if (probe) throw Error('unavailable'); return state; });
   assert.equal(rejected.rendererVerified, false);
+  assert.equal(recordingResult(rejected).auto, 'failed');
   const blocked = await probeRenderer(async () => ({ ...state, compatibility: { unsupportedAssets: ['bad.js'] } }));
   assert.equal(blocked.rendererVerified, false);
 });
@@ -99,6 +101,7 @@ test('renderer checks wait for the real recorder, reject blocked assets immediat
   state.compatibility.unsupportedAssets = [];
   const incomplete = await waitForRenderer(() => state, () => attempts++);
   assert.equal(incomplete.speech.native.lifecycleReady, false);
+  assert.equal(recordingResult({ ...incomplete, rendererVerified: true }).auto, 'failed');
   assert.equal(attempts, 21);
 });
 
@@ -125,6 +128,38 @@ test('runtime diagnostics after a successful update do not cause a Git rollback'
   await applyClientUpdate({ project: root, root, plan, client, start: async () => events.push('start'),
     runTests: async () => ({ ok: true }), validate: async () => { events.push('verify'); throw Error('offline'); } });
   assert.deepEqual(events, ['applied', 'start', 'verify']);
+});
+
+test('targeted renderer checks update only selection and recording and retain manual failures', async t => {
+  const { root, plan } = fixture(t);
+  const report = checklist.beginChecklist(root, plan);
+  const selection = report.rows.find(row => row.id === 'selection-popup');
+  const recording = report.rows.find(row => row.id === 'recording');
+  const other = report.rows.filter(row => row !== selection && row !== recording);
+  const original = structuredClone(other);
+  for (const row of [selection, recording]) checklist.recordResult(row, { auto: 'failed' });
+  selection.manual = 'failed';
+  const live = { pid: 123, compatibility: { unsupportedAssets: [] }, speech: { native: {
+    enabled: true, transportReady: true, lifecycleReady: true, drainTransportReady: true
+  } } };
+  await validateRendererChecks({ root, report }, async flag => !flag ? live :
+    { pid: live.pid, ...(flag === 'selection' ? { state: 'ready' } : { ready: true }) });
+  assert.equal(selection.manual, 'failed');
+  for (const row of [selection, recording]) {
+    assert.equal(row.auto, 'passed');
+    assert.equal(row.unresolved, undefined);
+  }
+  assert.deepEqual(checklist.readChecklist(root).rows.filter(row => ![selection.id, recording.id].includes(row.id)), original);
+});
+
+test('selection waits for a cold workspace and still requires the popup to become ready', async () => {
+  const state = { pid: 123, compatibility: { unsupportedAssets: [] } };
+  let elapsed = 0;
+  const result = await probeSelection(async flag => flag === 'selection'
+    ? { pid: state.pid, state: elapsed < 34000 ? 'unavailable' : 'ready' } : state,
+    async ms => { elapsed += ms; });
+  assert.match(result, /输入框/);
+  assert.ok(elapsed >= 34000 && elapsed <= 90000);
 });
 
 test('selection and speech require independent live proof, including when speech is off', async t => {

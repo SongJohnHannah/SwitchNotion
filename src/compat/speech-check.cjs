@@ -3,6 +3,7 @@ const { verifiedClient } = require('../speech/client-state.cjs');
 
 // Only these reviewed workspace builds have the loader and export map below.
 const workspaces = new Map([
+  ['UISpacePermissionGroupToken-5b6fa8ed61cd20f3.js', 'e8679131c8e59a58cd31175b87291e5fa2e3033482b8e3c480e9a0e9173a7374'],
   ['UISpacePermissionGroupToken-501cb114ed9ac1df.js', 'ad16ea8ba099bdf11d3f437966234a1605baa06501f61ba672c376cab5a0dd9d'],
   ['UISpacePermissionGroupToken-a583ec672e316ad9.js', '7f210833092f70f3d3266839af63b8782551a39319c570c6a90546f33a3e332f'],
   ['UISpacePermissionGroupToken-e778c6a10e4cd947.js', '6a46482ac14b45725ec1ead5f7d1826125334d19392a2b5ff29bb6e3a4afef29'],
