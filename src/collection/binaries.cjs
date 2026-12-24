@@ -4,10 +4,7 @@ const zlib = require('node:zlib');
 const { createHash, randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { download } = require('./network.cjs');
-const { atomicJson } = require('./model.cjs');
 const { run, workerEnvironment } = require('./process.cjs');
-const CHECK_INTERVAL = 24 * 60 * 60 * 1000;
-const RETRY_INTERVAL = 60 * 60 * 1000;
 function deadline(signal, ms) {
   const timeout = AbortSignal.timeout(ms);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -51,7 +48,11 @@ class CollectionBinaries {
     catch { signal?.throwIfAborted(); return ''; }
   }
   async ensureDownloader(options = {}) {
-    return this.prepare({ ...options, downloaderOnly: true, checkUpdates: 'auto' });
+    return this.prepare({ ...options, downloaderOnly: true });
+  }
+  async updateAfterFailure(options = {}) {
+    const result = await this.prepare({ ...options, downloaderOnly: true, checkUpdates: 'failure' });
+    return result.updated;
   }
   prepare(options = {}) {
     const task = this.preparation.then(() => this.prepareAssets(options));
@@ -66,57 +67,45 @@ class CollectionBinaries {
       return stableAsset(JSON.parse(fs.readFileSync(file, 'utf8')), pinned);
     } finally { try { fs.unlinkSync(file); } catch {} }
   }
-  async prepareDownloader(pinned, output, { signal, progress, checkUpdates }) {
+  async prepareDownloader(pinned, output, { signal, progress, downloaderOnly, checkUpdates }) {
     const existing = this.find('yt-dlp');
     const local = existing && path.resolve(existing) === path.resolve(output);
-    if (local && checkUpdates === 'auto' && this.readyUntil > Date.now()) return;
-    // Collection workers require a standalone build. Other tools can reuse PATH.
-    let installed = existing && (local || !checkUpdates) ? await this.version(existing, signal) : '';
-    const state = path.join(this.directory, 'yt-dlp-update.json');
-    if (checkUpdates === 'auto' && local && installed >= pinned[1]) {
-      try {
-        const saved = JSON.parse(fs.readFileSync(state, 'utf8'));
-        if (saved.version === installed && Number.isFinite(saved.nextCheck) && saved.nextCheck > Date.now() && saved.nextCheck <= Date.now() + CHECK_INTERVAL) {
-          this.readyUntil = saved.nextCheck;
-          return;
-        }
-      } catch { /* First use or an unreadable timestamp: check again. */ }
+    // A normal download only needs the private executable. Do not probe its
+    // version or contact the release API until a download actually fails.
+    if (downloaderOnly && !checkUpdates) {
+      if (!local) await this.install(pinned, output, { signal, progress });
+      return;
     }
-    let failed = false;
-    if (checkUpdates) {
-      progress('正在检查 yt-dlp 官方稳定版…');
-      try {
-        const latest = await this.latest(pinned, signal);
-        signal?.throwIfAborted();
-        if (latest[1] > pinned[1] && latest[1] > installed) {
-          await this.install(latest, output, { signal: deadline(signal, 90000), progress, verifyVersion: true });
-          installed = latest[1];
-        }
-      } catch {
-        signal?.throwIfAborted();
-        failed = true;
-        progress('yt-dlp 更新未完成，将使用已验证的版本。');
-      }
+    const installed = existing && (local || !checkUpdates) ? await this.version(existing, signal) : '';
+    if (!checkUpdates) {
+      if (installed < pinned[1]) await this.install(pinned, output, { signal, progress });
+      return;
     }
-    if (installed < pinned[1]) {
-      await this.install(pinned, output, { signal, progress });
-      installed = pinned[1];
+    progress(checkUpdates === 'failure' ? '下载失败，正在检查 yt-dlp 官方稳定版…' : '正在检查 yt-dlp 官方稳定版…');
+    try {
+      const latest = await this.latest(pinned, signal);
+      signal?.throwIfAborted();
+      const target = latest[1] > pinned[1] ? latest : pinned;
+      if (target[1] <= installed) return { updated: false, updateMessage: 'yt-dlp ' + installed + ' 已就绪。' };
+      await this.install(target, output, { signal: deadline(signal, 90000), progress, verifyVersion: true });
+      return { updated: true, updateMessage: 'yt-dlp 已更新到 ' + target[1] + '。' };
+    } catch {
+      signal?.throwIfAborted();
+      if (checkUpdates === 'failure') return { updated: false };
+      if (!installed) await this.install(pinned, output, { signal, progress });
+      return { updated: false, updateMessage: 'yt-dlp 更新检查或安装未完成，继续使用 ' + (installed || pinned[1]) + '。' };
     }
-    if (!checkUpdates) return;
-    this.readyUntil = Date.now() + (failed ? RETRY_INTERVAL : CHECK_INTERVAL);
-    try { atomicJson(state, { version: installed, nextCheck: this.readyUntil, failed }); } catch { /* Cache is optional. */ }
-    return failed ? 'yt-dlp 更新检查或安装未完成，继续使用 ' + installed + '，稍后自动重试。' : 'yt-dlp ' + installed + ' 已就绪。';
   }
   async prepareAssets({ signal, progress = () => {}, downloaderOnly = false, checkUpdates } = {}) {
     signal?.throwIfAborted();
     const selected = assets[this.platform + '-' + this.arch]; if (!selected) throw Error('收集组件支持 Windows x64 和 Apple Silicon Mac。');
     fs.mkdirSync(this.directory, { recursive: true });
-    let updateMessage;
+    let update;
     for (const [name, asset] of Object.entries(selected)) {
       if (downloaderOnly && name !== 'yt-dlp') continue;
       const output = path.join(this.directory, name === 'license' ? 'FFMPEG-LICENSE.txt' : name + (this.platform === 'win32' ? '.exe' : ''));
       if (name === 'yt-dlp') {
-        updateMessage = await this.prepareDownloader(asset, output, { signal, progress, checkUpdates });
+        update = await this.prepareDownloader(asset, output, { signal, progress, downloaderOnly, checkUpdates });
         continue;
       }
       if (name === 'license' && !fs.existsSync(path.join(this.directory, 'ffmpeg' + (this.platform === 'win32' ? '.exe' : '')))) continue;
@@ -124,7 +113,7 @@ class CollectionBinaries {
       if (name === 'ffmpeg' && this.find(name)) continue;
       await this.install(asset, output, { signal, progress, name });
     }
-    return { ...this.status(), ...(updateMessage ? { updateMessage } : {}) };
+    return { ...this.status(), ...update };
   }
   async install([repository, version, filename, digest], output, { signal, progress, name = 'yt-dlp', verifyVersion = false }) {
     progress('正在下载并校验 ' + name + '…');

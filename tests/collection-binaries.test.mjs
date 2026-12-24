@@ -39,28 +39,31 @@ function fixture(t, { installed = '2026.07.04', corrupt = false } = {}) {
   binaries.version = async file => file === external ? installed : fs.readFileSync(file).equals(candidate) ? next : original[1];
   return { binaries, downloads, external, local, bytes, checks, config };
 }
-test('auto-update stages the official standalone release once, reuses the disk timestamp and allows a manual refresh', async t => {
+test('normal downloads never query releases, each failure can check and a manual refresh never downgrades', async t => {
   const f = fixture(t);
   f.config.release = release(next);
   f.binaries.getProxy = () => 'http://127.0.0.1:1234';
+  fs.mkdirSync(f.binaries.directory, { recursive: true });
+  fs.writeFileSync(f.local, f.bytes);
+  fs.writeFileSync(path.join(f.binaries.directory, 'yt-dlp-update.json'), JSON.stringify({ version: current, nextCheck: Date.now() + 60000 }));
   await Promise.all([f.binaries.ensureDownloader(), f.binaries.ensureDownloader()]);
+  assert.equal(f.checks.length, 0);
+  assert.equal(f.downloads.length, 0);
+  assert.equal(await f.binaries.updateAfterFailure(), true);
   assert.equal(f.checks.length, 1);
   assert.equal(f.checks[0].proxy, 'http://127.0.0.1:1234');
   assert.equal(f.downloads.length, 1);
   assert.equal(f.downloads[0].url, f.config.release.assets[0].browser_download_url);
   assert.deepEqual(fs.readFileSync(f.local), candidate);
-  f.binaries.readyUntil = 0;
   await f.binaries.ensureDownloader();
   assert.equal(f.checks.length, 1);
+  assert.equal(await f.binaries.updateAfterFailure(), false);
+  assert.equal(f.checks.length, 2);
   f.config.release = release(current);
   await f.binaries.prepare({ checkUpdates: 'manual' });
-  assert.equal(f.checks.length, 2);
+  assert.equal(f.checks.length, 3);
   assert.equal(f.downloads.length, 1, 'never downgrade a newer installation');
   assert.deepEqual(fs.readFileSync(f.local), candidate);
-  f.binaries.readyUntil = 0;
-  fs.writeFileSync(path.join(f.binaries.directory, 'yt-dlp-update.json'), JSON.stringify({ version: next, nextCheck: Date.now() - 1 }));
-  await f.binaries.ensureDownloader();
-  assert.equal(f.checks.length, 3);
 });
 test('Mac selects the standalone macOS asset from the same stable release', async t => {
   const f = fixture(t);
@@ -68,7 +71,7 @@ test('Mac selects the standalone macOS asset from the same stable release', asyn
   f.binaries.arch = 'arm64';
   f.config.release = release(next, 'yt-dlp_macos');
   f.config.release.assets.unshift(release(next).assets[0]);
-  await f.binaries.ensureDownloader();
+  assert.equal(await f.binaries.updateAfterFailure(), true);
   assert.equal(f.downloads[0].url, f.config.release.assets[1].browser_download_url);
   assert.deepEqual(fs.readFileSync(path.join(f.binaries.directory, 'yt-dlp')), candidate);
 });
@@ -84,20 +87,19 @@ test('failed checks, invalid releases and unusable executables leave the working
     if (reason === 'version') f.binaries.version = async () => current;
     fs.mkdirSync(f.binaries.directory, { recursive: true });
     fs.writeFileSync(f.local, f.bytes);
-    const result = await f.binaries.ensureDownloader();
-    assert.match(result.updateMessage, /稍后自动重试/, reason);
+    assert.equal(await f.binaries.updateAfterFailure(), false, reason);
     assert.deepEqual(fs.readFileSync(f.local), f.bytes, reason);
     assert.equal(f.downloads.length, ['corrupt', 'version'].includes(reason) ? 1 : 0, reason);
-    assert.deepEqual(fs.readdirSync(f.binaries.directory).sort(), ['yt-dlp-update.json', 'yt-dlp.exe']);
-    assert.ok(f.binaries.readyUntil > Date.now() && f.binaries.readyUntil <= Date.now() + 3600000);
+    assert.deepEqual(fs.readdirSync(f.binaries.directory), ['yt-dlp.exe']);
     await f.binaries.ensureDownloader();
     assert.equal(f.checks.length, 1);
   }
 });
-test('when the release API fails, first use can still install the pinned standalone build', async t => {
+test('first use installs the pinned standalone build without querying the release API', async t => {
   const f = fixture(t);
   f.config.offline = true;
   await f.binaries.ensureDownloader();
+  assert.equal(f.checks.length, 0);
   assert.deepEqual(fs.readFileSync(f.local), f.bytes);
   assert.ok(f.downloads[0].url.includes('/' + current + '/'));
 });
@@ -107,7 +109,7 @@ test('cancelling an upgrade never installs the candidate or caches a failed chec
   f.config.afterDownload = () => controller.abort(Error('cancelled'));
   fs.mkdirSync(f.binaries.directory, { recursive: true });
   fs.writeFileSync(f.local, f.bytes);
-  await assert.rejects(f.binaries.ensureDownloader({ signal: controller.signal }), /cancelled/);
+  await assert.rejects(f.binaries.updateAfterFailure({ signal: controller.signal }), /cancelled/);
   assert.deepEqual(fs.readdirSync(f.binaries.directory), ['yt-dlp.exe']);
   assert.deepEqual(fs.readFileSync(f.local), f.bytes);
 });
@@ -117,12 +119,17 @@ test('preparing upgrades an older external yt-dlp into the private bin without c
   assert.deepEqual(fs.readFileSync(f.local), f.bytes); assert.equal(fs.readFileSync(f.external, 'utf8'), 'existing-system-downloader');
   assert.equal(path.dirname(f.downloads[0].file), f.binaries.directory);
 });
-test('an existing private October build is upgraded before the first download', async t => {
+test('an older private build runs without a version probe and upgrades only after failure', async t => {
   const f = fixture(t);
   fs.mkdirSync(f.binaries.directory, { recursive: true });
   fs.writeFileSync(f.local, 'old');
-  f.binaries.version = async () => '2026.10.26';
+  const version = f.binaries.version;
+  f.binaries.version = async () => assert.fail('no version probe before download');
   await f.binaries.ensureDownloader();
+  assert.equal(f.downloads.length, 0);
+  assert.equal(f.checks.length, 0);
+  f.binaries.version = async file => file === f.local ? '2026.10.26' : version(file);
+  assert.equal(await f.binaries.updateAfterFailure(), true);
   assert.equal(f.downloads.length, 1);
   assert.deepEqual(fs.readFileSync(f.local), f.bytes);
   assert.equal(assets['darwin-arm64']['yt-dlp'][1], assets['win32-x64']['yt-dlp'][1]);

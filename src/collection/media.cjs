@@ -97,14 +97,36 @@ class CollectionMedia {
       await this.binaries.ensureDownloader?.({ signal, progress });
       const config = await this.browser.downloadConfig(signal);
       const credentials = path.join(directory, '.credentials'); fs.mkdirSync(credentials, { recursive: true, mode: 0o700 });
-      let response;
-      try { response = await run(nodeExecutable(this.root), [path.join(__dirname, 'download-worker.mjs')], { signal, detached: true,
-        input: JSON.stringify({ config, url: node.url, kind: node.kind, directory }), env: { ...workerEnvironment(this.binaries.directory), MEDIAKIT_COOKIE_DIR: credentials } }); }
-      finally { for (const name of fs.readdirSync(credentials)) if (/^switch-notion-cookies-[a-zA-Z0-9.-]+\.txt$/.test(name)) { const candidate = path.join(credentials, name); if (fs.lstatSync(candidate).isFile()) fs.unlinkSync(candidate); } }
-      const result = JSON.parse(response.stdout);
-      const downloaded = result.files?.find(f => f.type === node.kind);
-      file = downloaded?.path;
-      if (!result.ok || !file) throw downloadError(result);
+      const executable = nodeExecutable(this.root);
+      const attempt = async () => {
+        try {
+          const response = await run(executable, [path.join(__dirname, 'download-worker.mjs')], { signal, detached: true,
+            input: JSON.stringify({ config, url: node.url, kind: node.kind, directory }), env: { ...workerEnvironment(this.binaries.directory), MEDIAKIT_COOKIE_DIR: credentials } });
+          const result = JSON.parse(response.stdout);
+          const downloaded = result.files?.find(f => f.type === node.kind);
+          if (!result.ok || !downloaded?.path) throw downloadError(result);
+          return downloaded;
+        } finally {
+          for (const name of fs.readdirSync(credentials)) {
+            if (!/^switch-notion-cookies-[a-zA-Z0-9.-]+\.txt$/.test(name)) continue;
+            const candidate = path.join(credentials, name);
+            if (fs.lstatSync(candidate).isFile()) fs.unlinkSync(candidate);
+          }
+        }
+      };
+      let downloaded;
+      try { downloaded = await attempt(); }
+      catch (error) {
+        signal?.throwIfAborted();
+        let updated;
+        try { updated = await this.binaries.updateAfterFailure?.({ signal, progress }); }
+        catch { signal?.throwIfAborted(); throw error; }
+        signal?.throwIfAborted();
+        if (!updated) throw error;
+        progress('yt-dlp 已更新，正在重新下载…');
+        downloaded = await attempt();
+      }
+      file = downloaded.path;
       // A visible YouTube player can be showing a pre-roll, even in a saved job.
       // Only the ID-matched downloader result supplies a source duration.
       if (node.platform === 'youtube' && Number.isFinite(downloaded.sourceDuration) && downloaded.sourceDuration > 0)
