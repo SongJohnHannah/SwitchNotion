@@ -46,7 +46,7 @@ class CollectionService extends EventEmitter {
       if (saved.platform && saved.platform !== process.platform) { value.browserExecutable = ''; value.browserProfile = ''; value.outputDirectory = ''; }
       this.settings = preferences(value);
     } catch { this.configError = '收集配置无法读取，已保留原文件，请检查后恢复。'; }
-    this.binaries = binaries || new CollectionBinaries({ root });
+    this.binaries = binaries || new CollectionBinaries({ root, getProxy: () => this.settings.proxy });
     this.browser = browser || new CollectionBrowser({ root, getSettings: () => this.settings, binaries: this.binaries });
     this.media = media || new CollectionMedia({ root, browser: this.browser, binaries: this.binaries, speech, provider,
       ollama: new OllamaService(), ocr: ['win32', 'darwin'].includes(process.platform) ? new MediaOcr({ root }) : undefined });
@@ -714,7 +714,12 @@ class CollectionService extends EventEmitter {
   async prepare() {
     if (this.preparing) return { message: '组件正在准备中。' };
     this.preparing = true; this.emit('change');
-    try { await this.binaries.prepare({ progress: value => { this.lastError = value; this.emit('change'); } }); this.lastError = ''; return { message: '媒体下载与压缩组件已就绪。' }; }
+    try {
+      const result = await this.binaries.prepare({ checkUpdates: 'manual',
+        progress: value => { this.lastError = value; this.emit('change'); } });
+      this.lastError = '';
+      return { message: '媒体下载与压缩组件已就绪。' + (result?.updateMessage || '') };
+    }
     finally { this.preparing = false; this.emit('change'); }
   }
   reread(id) {

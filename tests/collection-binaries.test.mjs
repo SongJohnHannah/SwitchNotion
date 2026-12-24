@@ -5,6 +5,15 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url), { CollectionBinaries, resolveBinary, assets } = require('../src/collection/binaries.cjs');
+const current = assets['win32-x64']['yt-dlp'][1];
+const next = '2099.02.01';
+const candidate = Buffer.from('new-downloader-fixture');
+function release(version, filename = 'yt-dlp.exe') {
+  return { draft: false, prerelease: false, immutable: true, tag_name: version, assets: [{
+    state: 'uploaded', name: filename, digest: 'sha256:' + createHash('sha256').update(candidate).digest('hex'),
+    browser_download_url: 'https://github.com/yt-dlp/yt-dlp/releases/download/' + version + '/' + filename
+  }] };
+}
 function fixture(t, { installed = '2026.07.04', corrupt = false } = {}) {
   const parent = path.resolve(import.meta.dirname, '../.notion-switch'); fs.mkdirSync(parent, { recursive: true });
   const root = fs.mkdtempSync(path.join(parent, 'test-downloader-version-'));
@@ -13,12 +22,95 @@ function fixture(t, { installed = '2026.07.04', corrupt = false } = {}) {
   assets['win32-x64']['yt-dlp'] = [...original.slice(0, 3), createHash('sha256').update(bytes).digest('hex')];
   t.after(() => { assets['win32-x64']['yt-dlp'] = original; });
   const external = path.join(root, 'external-yt-dlp.exe'); fs.writeFileSync(external, 'existing-system-downloader');
-  const downloads = [], binaries = new CollectionBinaries({ root, platform: 'win32', arch: 'x64', downloadImpl: async (url, file) => { downloads.push({ url, file }); fs.writeFileSync(file, corrupt ? 'unverified' : bytes); } });
+  const downloads = [], checks = [], config = { release: release(current) };
+  const binaries = new CollectionBinaries({ root, platform: 'win32', arch: 'x64', downloadImpl: async (url, file, options) => {
+    if (url === 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest') {
+      checks.push(options);
+      if (config.offline) throw Error('offline');
+      fs.writeFileSync(file, JSON.stringify(config.release));
+      return;
+    }
+    downloads.push({ url, file });
+    fs.writeFileSync(file, corrupt ? 'unverified' : url.includes('/' + next + '/') ? candidate : bytes);
+    config.afterDownload?.();
+  } });
   const local = path.join(binaries.directory, 'yt-dlp.exe');
   binaries.find = name => name === 'yt-dlp' ? (fs.existsSync(local) ? local : external) : path.join(root, 'external-ffmpeg.exe');
-  binaries.version = async file => file === external ? installed : original[1];
-  return { binaries, downloads, external, local, bytes };
+  binaries.version = async file => file === external ? installed : fs.readFileSync(file).equals(candidate) ? next : original[1];
+  return { binaries, downloads, external, local, bytes, checks, config };
 }
+test('auto-update stages the official standalone release once, reuses the disk timestamp and allows a manual refresh', async t => {
+  const f = fixture(t);
+  f.config.release = release(next);
+  f.binaries.getProxy = () => 'http://127.0.0.1:1234';
+  await Promise.all([f.binaries.ensureDownloader(), f.binaries.ensureDownloader()]);
+  assert.equal(f.checks.length, 1);
+  assert.equal(f.checks[0].proxy, 'http://127.0.0.1:1234');
+  assert.equal(f.downloads.length, 1);
+  assert.equal(f.downloads[0].url, f.config.release.assets[0].browser_download_url);
+  assert.deepEqual(fs.readFileSync(f.local), candidate);
+  f.binaries.readyUntil = 0;
+  await f.binaries.ensureDownloader();
+  assert.equal(f.checks.length, 1);
+  f.config.release = release(current);
+  await f.binaries.prepare({ checkUpdates: 'manual' });
+  assert.equal(f.checks.length, 2);
+  assert.equal(f.downloads.length, 1, 'never downgrade a newer installation');
+  assert.deepEqual(fs.readFileSync(f.local), candidate);
+  f.binaries.readyUntil = 0;
+  fs.writeFileSync(path.join(f.binaries.directory, 'yt-dlp-update.json'), JSON.stringify({ version: next, nextCheck: Date.now() - 1 }));
+  await f.binaries.ensureDownloader();
+  assert.equal(f.checks.length, 3);
+});
+test('Mac selects the standalone macOS asset from the same stable release', async t => {
+  const f = fixture(t);
+  f.binaries.platform = 'darwin';
+  f.binaries.arch = 'arm64';
+  f.config.release = release(next, 'yt-dlp_macos');
+  f.config.release.assets.unshift(release(next).assets[0]);
+  await f.binaries.ensureDownloader();
+  assert.equal(f.downloads[0].url, f.config.release.assets[1].browser_download_url);
+  assert.deepEqual(fs.readFileSync(path.join(f.binaries.directory, 'yt-dlp')), candidate);
+});
+test('failed checks, invalid releases and unusable executables leave the working copy intact', async t => {
+  for (const reason of ['offline', 'draft', 'prerelease', 'mutable', 'url', 'digest', 'corrupt', 'version']) {
+    const f = fixture(t, { corrupt: reason === 'corrupt' });
+    const metadata = f.config.release = release(next);
+    if (reason === 'offline') f.config.offline = true;
+    if (reason === 'draft' || reason === 'prerelease') metadata[reason] = true;
+    if (reason === 'mutable') metadata.immutable = false;
+    if (reason === 'url') metadata.assets[0].browser_download_url = 'https://example.org/yt-dlp.exe';
+    if (reason === 'digest') delete metadata.assets[0].digest;
+    if (reason === 'version') f.binaries.version = async () => current;
+    fs.mkdirSync(f.binaries.directory, { recursive: true });
+    fs.writeFileSync(f.local, f.bytes);
+    const result = await f.binaries.ensureDownloader();
+    assert.match(result.updateMessage, /稍后自动重试/, reason);
+    assert.deepEqual(fs.readFileSync(f.local), f.bytes, reason);
+    assert.equal(f.downloads.length, ['corrupt', 'version'].includes(reason) ? 1 : 0, reason);
+    assert.deepEqual(fs.readdirSync(f.binaries.directory).sort(), ['yt-dlp-update.json', 'yt-dlp.exe']);
+    assert.ok(f.binaries.readyUntil > Date.now() && f.binaries.readyUntil <= Date.now() + 3600000);
+    await f.binaries.ensureDownloader();
+    assert.equal(f.checks.length, 1);
+  }
+});
+test('when the release API fails, first use can still install the pinned standalone build', async t => {
+  const f = fixture(t);
+  f.config.offline = true;
+  await f.binaries.ensureDownloader();
+  assert.deepEqual(fs.readFileSync(f.local), f.bytes);
+  assert.ok(f.downloads[0].url.includes('/' + current + '/'));
+});
+test('cancelling an upgrade never installs the candidate or caches a failed check', async t => {
+  const f = fixture(t), controller = new AbortController();
+  f.config.release = release(next);
+  f.config.afterDownload = () => controller.abort(Error('cancelled'));
+  fs.mkdirSync(f.binaries.directory, { recursive: true });
+  fs.writeFileSync(f.local, f.bytes);
+  await assert.rejects(f.binaries.ensureDownloader({ signal: controller.signal }), /cancelled/);
+  assert.deepEqual(fs.readdirSync(f.binaries.directory), ['yt-dlp.exe']);
+  assert.deepEqual(fs.readFileSync(f.local), f.bytes);
+});
 test('preparing upgrades an older external yt-dlp into the private bin without changing the external installation', async t => {
   const f = fixture(t); await f.binaries.prepare();
   assert.equal(f.downloads.length, 1, 'existence alone must not mark an outdated YouTube downloader ready');
