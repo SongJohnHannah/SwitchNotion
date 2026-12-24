@@ -59,6 +59,12 @@ function isYtdlpRetryableError(stderr) {
 function isYoutube(url) {
     return /(^|\.)(?:youtube\.com|youtube-nocookie\.com|youtu\.be)$/i.test(new URL(url).hostname);
 }
+function youtubeVideoId(url) {
+    const { hostname, pathname, searchParams } = new URL(url);
+    const id = /(^|\.)youtu\.be$/i.test(hostname) ? pathname.split('/')[1]
+        : pathname === '/watch' ? searchParams.get('v') : pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/)?.[1];
+    return /^[\w-]{11}$/.test(id || '') ? id : undefined;
+}
 function failureReason(stderr) {
     const lines = String(stderr || '').trim().split(/\r?\n/).filter(Boolean);
     const errors = lines.filter(line => /\bERROR\b/.test(line));
@@ -72,13 +78,16 @@ async function runYtdlp(params) {
     const dateSubDir = new Date().toISOString().slice(0, 10);
     const folderName = params.title ? safeFilename(params.title, 100) : "%(title)s";
     const targetDir = path.join(baseDir, dateSubDir, folderName);
+    const youtube = isYoutube(params.url);
+    const videoId = youtube && youtubeVideoId(params.url);
     const args = [
-        "--ignore-config", "--no-warnings", "--encoding", "utf-8", "--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2", "--concurrent-fragments", "4", "--abort-on-unavailable-fragments", "--no-playlist", "--prefer-free-formats",
+        "--ignore-config", "--encoding", "utf-8", "--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2", "--concurrent-fragments", "4", "--abort-on-unavailable-fragments", "--no-playlist", "--prefer-free-formats",
         ...bilibiliPluginArgs(params.url),
         "-o", path.join(targetDir, "media.%(ext)s"),
-        "--print", "after_move:filepath",
+        "--print", videoId ? "after_move:%(.{id,duration,filepath})j" : "after_move:filepath",
     ];
-    if (isYoutube(params.url)) {
+    if (!youtube) args.push("--no-warnings");
+    if (youtube) {
         const node = process.versions.electron ? resolveBin('node') : process.execPath;
         if (node) args.push('--js-runtimes', 'node:' + node);
         if (params.youtubeClientFallback) args.push('--extractor-args', 'youtube:player_client=default,web_embedded');
@@ -101,18 +110,30 @@ async function runYtdlp(params) {
         const result = await execFileAsync(bin, args, { timeout: YTDLP_TIMEOUT_MS, maxBuffer: YTDLP_MAX_BUFFER });
         const files = [];
         for (const line of (result.stdout?.toString() ?? "").trim().split("\n").filter(Boolean)) {
-            const filePath = line.trim();
+            let filePath = line.trim(), sourceDuration;
+            if (videoId) {
+                let info;
+                try { info = JSON.parse(line); } catch { continue; }
+                if (info?.id !== videoId || typeof info.filepath !== 'string') continue;
+                filePath = info.filepath;
+                if (Number.isFinite(info.duration) && info.duration > 0) sourceDuration = info.duration;
+            }
             if (filePath && fs.existsSync(filePath))
-                files.push({ path: filePath, type: detectFileType(filePath) });
+                files.push({ path: filePath, type: detectFileType(filePath), ...(sourceDuration ? { sourceDuration } : {}) });
         }
-        return { success: files.length > 0, files, stderr: result.stderr?.toString() ?? "" };
+        if (videoId && !files.length)
+            return { success: false, files, stderr: '未取得与目标 YouTube 视频 ID 匹配的文件。' };
+        return { success: files.length > 0, files, stderr: youtube ? '' : result.stderr?.toString() ?? '' };
     }
     catch (err) {
         const error = err;
         if (error.code === "ETIMEDOUT" || error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
             throw new Error(`yt-dlp process error: ${error.code}`, { cause: err });
         }
-        return { success: false, files: [], stderr: failureReason(error.stderr?.toString() || error.message || String(error.code || '下载器未返回视频文件')) };
+        const stderr = error.stderr?.toString() || error.message || String(error.code || '下载器未返回视频文件');
+        const reason = failureReason(stderr);
+        const scriptFailed = youtube && /this video is not available/i.test(reason) && /\b(?:n|signature) challenge solving failed/i.test(stderr);
+        return { success: false, files: [], stderr: scriptFailed ? 'YouTube 播放器脚本解析失败，请检查下载组件更新。' + reason : reason };
     }
 }
 export async function ytdlpDownload(params, options) {

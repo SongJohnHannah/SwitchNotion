@@ -7,11 +7,11 @@ const { download } = require('./network.cjs');
 const { run, workerEnvironment } = require('./process.cjs');
 const assets = {
   'win32-x64': {
-    'yt-dlp': ['yt-dlp/yt-dlp', '2026.10.26', 'yt-dlp.exe', 'f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d'],
+    'yt-dlp': ['yt-dlp/yt-dlp', '2026.12.12', 'yt-dlp.exe', '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6'],
     ffmpeg: ['eugeneware/ffmpeg-static', 'b6.1.1', 'ffmpeg-win32-x64.gz', '8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77'],
     license: ['eugeneware/ffmpeg-static', 'b6.1.1', 'win32-x64.LICENSE', '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903'] },
   'darwin-arm64': {
-    'yt-dlp': ['yt-dlp/yt-dlp', '2026.10.26', 'yt-dlp_macos', '0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa'],
+    'yt-dlp': ['yt-dlp/yt-dlp', '2026.12.12', 'yt-dlp_macos', '1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619'],
     ffmpeg: ['eugeneware/ffmpeg-static', 'b6.1.1', 'ffmpeg-darwin-arm64.gz', '8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa'],
     license: ['eugeneware/ffmpeg-static', 'b6.1.1', 'darwin-arm64.LICENSE', 'cb48bf09a11f5fb576cddb0431c8f5ed0a60157a9ec942adffc13907cbe083f2'] }
 };

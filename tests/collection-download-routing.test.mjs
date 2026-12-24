@@ -72,23 +72,48 @@ test('MediaKit rejects unspecified IPv6 destinations', () => {
   assert.equal(validateNetworkTarget('https://example.com/'), null);
 });
 
-function downloader({ fail = false, retryThrows = false, reloads = 0 } = {}) {
+function downloader({ fail = false, retryThrows = false, reloads = 0, stdout = '/video.mp4', stderr } = {}) {
   const calls = [], removed = [], argumentsSeen = [];
   const { ytdlpDownload } = load('ytdlp-tool.mjs', 'ytdlpDownload', {
     fs: { existsSync: () => true, unlinkSync: file => removed.push(file) },
     promisify: () => async (_bin, args) => {
       calls.push(args.includes('--cookies') ? 'authenticated' : 'anonymous');
       argumentsSeen.push(args);
+      if (stderr) throw Object.assign(Error('download failed'), { stderr });
       if (calls.filter(call => call === 'anonymous').length <= reloads) throw Object.assign(Error('download failed'), { stderr: 'ERROR: [youtube] S7CrlFLAmEA: The page needs to be reloaded.' });
       if (fail || (retryThrows && calls.length === 1)) throw Object.assign(Error('download failed'), { stderr: 'ERROR: Sign in to confirm your age' });
       if (retryThrows) throw Object.assign(Error('timeout'), { code: 'ETIMEDOUT' });
-      return { stdout: '/video.mp4', stderr: '' };
+      return { stdout, stderr: '' };
     }, execFile() {}, resolveBin: () => '/yt-dlp', safeFilename: value => value,
     getCookiesFile: async () => { calls.push('cookies'); return '/temporary-cookies.txt'; },
     compressIfNeeded: async () => {}, validateNetworkTarget: () => null, validateResolvedHost: async () => null, logWarn() {}
   });
-  return { run: () => ytdlpDownload({ url: 'https://www.youtube.com/watch?v=fixture', title: 'source' }, { browserBaseUrl: 'http://127.0.0.1:19333' }), calls, removed, argumentsSeen };
+  return { run: (url = 'https://www.youtube.com/watch?v=fixture') => ytdlpDownload({ url, title: 'source' }, { browserBaseUrl: 'http://127.0.0.1:19333' }), calls, removed, argumentsSeen };
 }
+test('YouTube source duration belongs to the requested ID and the final file', async () => {
+  const id = 'sample01234', filepath = 'D:\\视频 文件\\media.mp4';
+  for (const url of ['https://www.youtube.com/watch?v=' + id, 'https://youtu.be/' + id + '?feature=shared', 'https://youtube.com/shorts/' + id]) {
+    const f = downloader({ stdout: JSON.stringify({ id, filepath, duration: 112 }) });
+    const result = await f.run(url);
+    assert.ok(f.argumentsSeen[0].includes('after_move:%(.{id,duration,filepath})j'));
+    assert.equal(result.files[0].path, filepath);
+    assert.equal(result.files[0].sourceDuration, 112);
+    const mismatch = downloader({ stdout: JSON.stringify({ id: 'another0000', filepath, duration: 30 }) });
+    assert.equal((await mismatch.run(url)).ok, false);
+    const unknown = downloader({ stdout: JSON.stringify({ id, filepath, duration: 'NA' }) });
+    assert.equal((await unknown.run(url)).files[0].sourceDuration, undefined);
+  }
+});
+test('YouTube unavailable with a player warning preserves the cause without leaking debug output or asking for cookies', async () => {
+  const error = 'ERROR: [youtube] sample01234: This video is not available';
+  const f = downloader({ stderr: 'WARNING: [youtube] sample01234: n challenge solving failed: private-data\n' + error });
+  const result = await f.run('https://www.youtube.com/watch?v=sample01234');
+  assert.ok(!f.argumentsSeen[0].includes('--no-warnings'));
+  assert.match(result.error, /播放器脚本解析失败.*This video is not available/);
+  assert.doesNotMatch(result.error, /private-data/);
+  assert.deepEqual(f.calls, ['anonymous']);
+  assert.doesNotMatch((await downloader({ stderr: error }).run()).error, /脚本解析失败/);
+});
 test('Bilibili public and fallback downloads use the bundled mirror extractor for stalled edge hosts', async () => {
   const bindings = {
     fs: { existsSync: () => true, promises: { mkdir: async () => {} } },

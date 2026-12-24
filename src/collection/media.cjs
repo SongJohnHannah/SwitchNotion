@@ -83,7 +83,7 @@ class CollectionMedia {
     fs.mkdirSync(directory, { recursive: true }); progress('正在下载' + ({ image: '原图', audio: '音频', video: '视频' }[node.kind]) + '…');
     if (node.kind === 'image' && new URL(node.url).hostname === 'pbs.twimg.com') { const url = new URL(node.url); if (url.searchParams.get('format') === 'webp' && url.searchParams.get('name') === 'orig') { url.searchParams.set('format', 'jpg'); node = { ...node, url: url.href }; } }
     const direct = node.direct || node.kind === 'image' || /\.(?:mp[34]|m4[av]|wav|ogg|flac|aac|opus|aiff?|wma|webm|mov|mkv)(?:\?|$)/i.test(node.url);
-    let file;
+    let file, expectedDuration = node.duration;
     if (direct) {
       const ext = new URL(node.url).pathname.match(/\.([a-zA-Z0-9]{2,5})$/)?.[1] || (node.kind === 'image' ? 'jpg' : node.kind === 'audio' ? 'mp3' : 'mp4');
       file = path.join(directory, 'original.' + ext.toLowerCase());
@@ -102,8 +102,13 @@ class CollectionMedia {
         input: JSON.stringify({ config, url: node.url, kind: node.kind, directory }), env: { ...workerEnvironment(this.binaries.directory), MEDIAKIT_COOKIE_DIR: credentials } }); }
       finally { for (const name of fs.readdirSync(credentials)) if (/^switch-notion-cookies-[a-zA-Z0-9.-]+\.txt$/.test(name)) { const candidate = path.join(credentials, name); if (fs.lstatSync(candidate).isFile()) fs.unlinkSync(candidate); } }
       const result = JSON.parse(response.stdout);
-      file = result.files?.find(f => f.type === node.kind)?.path;
+      const downloaded = result.files?.find(f => f.type === node.kind);
+      file = downloaded?.path;
       if (!result.ok || !file) throw downloadError(result);
+      // A visible YouTube player can be showing a pre-roll, even in a saved job.
+      // Only the ID-matched downloader result supplies a source duration.
+      if (node.platform === 'youtube' && Number.isFinite(downloaded.sourceDuration) && downloaded.sourceDuration > 0)
+        expectedDuration = downloaded.sourceDuration;
     }
     const real = fs.realpathSync(file), relative = path.relative(fs.realpathSync(directory), real);
     if (relative.startsWith('..') || path.isAbsolute(relative) || !fs.statSync(real).isFile()) throw Error('下载结果不在当前任务目录。');
@@ -113,7 +118,7 @@ class CollectionMedia {
       catch (error) { signal?.throwIfAborted(); throw Error('微信视频尚不能正常解码，可能需要额外解密；原文件已保留，未作为完整视频上传。'); }
     }
     if (node.expectedAudio && !metadata.audio) throw Error('原网页包含独立音轨，但下载文件缺少音轨，未将其当作完整视频。');
-    if (node.duration && metadata.duration < node.duration - Math.max(2, node.duration * .02)) throw Error('下载文件短于原始媒体，可能只获取到了试看或不完整片段。');
+    if (expectedDuration && metadata.duration < expectedDuration - Math.max(2, expectedDuration * .02)) throw Error('下载文件短于原始媒体，可能只获取到了试看或不完整片段。');
     return { path: real, kind: node.kind, bytes: fs.statSync(real).size, ...metadata };
   }
   async prepareUpload(asset, options, limit, { signal, progress = () => {} } = {}) {

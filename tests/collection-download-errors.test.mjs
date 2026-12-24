@@ -17,7 +17,7 @@ test('downloader errors distinguish network, verification and access restriction
   assert.doesNotMatch(text, /token=private|session=private|Bearer private/);
 });
 
-test('media acquisition preserves the worker failure instead of replacing it with a login prompt', async t => {
+function acquisition(t, result) {
   const parent = path.resolve(import.meta.dirname, '../.notion-switch'); fs.mkdirSync(parent, { recursive: true });
   const directory = fs.mkdtempSync(path.join(parent, 'test-download-error-'));
   t.after(() => { assert.equal(path.dirname(fs.realpathSync(directory)), fs.realpathSync(parent)); fs.rmSync(directory, { recursive: true }); });
@@ -25,8 +25,30 @@ test('media acquisition preserves the worker failure instead of replacing it wit
   vm.runInNewContext(fs.readFileSync(new URL('../src/collection/media.cjs', import.meta.url), 'utf8'), {
     module, __dirname: path.resolve(import.meta.dirname, '../src/collection'), URL, fetch: () => {}, process: { platform: 'win32' },
     require: name => name === './process.cjs' ? { nodeExecutable: () => '/node', workerEnvironment: () => ({}),
-      run: async () => ({ stdout: JSON.stringify({ ok: false, files: [], error: 'HTTP Error 502: Bad Gateway' }) }) } : require(name)
+      run: async () => ({ stdout: JSON.stringify(result) }) } : require(name)
   });
   const media = new module.exports.CollectionMedia({ root: parent, binaries: { directory: parent }, browser: { downloadConfig: async () => ({}) } });
+  return { media, directory };
+}
+test('media acquisition preserves the worker failure instead of replacing it with a login prompt', async t => {
+  const { media, directory } = acquisition(t, { ok: false, files: [], error: 'HTTP Error 502: Bad Gateway' });
   await assert.rejects(media.acquire({ kind: 'video', url: 'https://www.youtube.com/watch?v=fixture' }, directory), error => /HTTP Error 502/.test(error.message) && !/登录/.test(error.message));
+});
+
+test('YouTube retries check measured length against matching source metadata and still reject truncated files', async t => {
+  const file = { type: 'video', sourceDuration: 112 };
+  const { media, directory } = acquisition(t, { ok: true, files: [file] });
+  file.path = path.join(directory, 'media.mp4');
+  fs.writeFileSync(file.path, 'fixture');
+  const node = { kind: 'video', platform: 'youtube', url: 'https://www.youtube.com/watch?v=sample01234', duration: 192.041, expectedAudio: true };
+  media.probe = async () => ({ video: true, audio: true, duration: 111.9 });
+  assert.equal((await media.acquire(node, directory)).duration, 111.9);
+  await assert.rejects(media.acquire({ ...node, platform: 'other' }, directory), /短于原始媒体/);
+  delete file.sourceDuration;
+  await assert.rejects(media.acquire(node, directory), /短于原始媒体/);
+  file.sourceDuration = 112;
+  media.probe = async () => ({ video: true, audio: true, duration: 65 });
+  await assert.rejects(media.acquire({ ...node, duration: 30 }, directory), /短于原始媒体/);
+  media.probe = async () => ({ video: true, audio: false, duration: 112 });
+  await assert.rejects(media.acquire(node, directory), /缺少音轨/);
 });
