@@ -6,6 +6,8 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     ['app.notion.com', 'www.notion.so', 'notion.so', 'www.notion.com', 'notion.com'].includes(location.hostname)) {
   const labels = /^(?:使用\s*AI\s*(?:编辑|編輯)|(?:用|通过|透過)\s*AI\s*(?:编辑|編輯)|Edit with AI|Use AI to edit)$/i;
   const menuSelector = '.notion-text-action-menu, [data-testid="notion-text-action-menu"]';
+  const portalSelector = '.notion-overlay-container, [role="menu"]';
+  const menuRoots = `${menuSelector}, ${portalSelector}`;
   const rowSelector = 'button, [role="menuitem"], [role="option"], [role="button"], [tabindex]';
   const pageSelector = '.notion-page-content, [data-block-id]';
   const request = 'notion-switch:selection-chat';
@@ -14,6 +16,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
   const handoff = 'notionSwitchSelectionChat';
   const containsTarget = (element, target) => target instanceof Node && element?.contains(target);
   let anchor, item, quote, frame, pending, chat;
+  let recheckAnchor = false;
 
   function notice(message) {
     const status = document.createElement('div');
@@ -42,24 +45,27 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
   }
 
   function writerItem() {
-    // Some clients render the text commands in a separate popover portal.
-    const rows = document.querySelectorAll(`${menuSelector}, .notion-overlay-container :is(${rowSelector}), [role="menu"] :is(${rowSelector})`);
-    for (const row of rows) {
-      if (row.matches(menuSelector)) {
-        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-        while (walker.nextNode()) {
-          if (containsTarget(item, walker.currentNode)) continue;
-          if (!labels.test(walker.currentNode.textContent.trim())) continue;
-          const label = walker.currentNode.parentElement;
-          const command = label.closest(rowSelector);
-          if (command && command !== row && row.contains(command) && command.getClientRects().length) return command;
-          for (let parent = label.parentElement; parent && parent !== row; parent = parent.parentElement) {
-            if (parent.children.length > 1 && getComputedStyle(parent).cursor === 'pointer' && parent.getClientRects().length) return parent;
-          }
+    // Resolve the native toolbar before considering generic popovers. Matching
+    // every button against its ancestors scales with the whole editor.
+    for (const row of document.querySelectorAll(menuSelector)) {
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        if (containsTarget(item, walker.currentNode)) continue;
+        if (!labels.test(walker.currentNode.textContent.trim())) continue;
+        const label = walker.currentNode.parentElement;
+        const command = label.closest(rowSelector);
+        if (command && command !== row && row.contains(command) && command.getClientRects().length) return command;
+        for (let parent = label.parentElement; parent && parent !== row; parent = parent.parentElement) {
+          if (parent.children.length > 1 && getComputedStyle(parent).cursor === 'pointer' && parent.getClientRects().length) return parent;
         }
-      } else if (row !== item && row.getClientRects().length &&
-          labels.test((row.getAttribute('aria-label') || row.textContent).trim()) &&
-          !row.querySelector(':is(button, [role="menuitem"], [role="option"], [role="button"])')) return row;
+      }
+    }
+    for (const portal of document.querySelectorAll(portalSelector)) {
+      for (const row of portal.querySelectorAll(rowSelector)) {
+        if (row !== item && labels.test((row.getAttribute('aria-label') || row.textContent).trim()) &&
+            !row.querySelector(':is(button, [role="menuitem"], [role="option"], [role="button"])') &&
+            row.getClientRects().length) return row;
+      }
     }
   }
 
@@ -120,7 +126,9 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     const text = selectedText();
     // Tabbing to a command can move focus out of the contenteditable range.
     const focused = item && document.activeElement === item;
-    const next = document.documentElement.dataset.notionSwitchSelectionChatReady === '1' && (text || focused) && writerItem();
+    const next = document.documentElement.dataset.notionSwitchSelectionChatReady === '1' && (text || focused) &&
+      (!recheckAnchor && anchor?.isConnected && item?.isConnected ? anchor : writerItem());
+    recheckAnchor = false;
     if (text || !focused) quote = text;
     if (next === anchor && item?.isConnected) return;
     item?.remove();
@@ -295,9 +303,31 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     } else allowChatCommand(event);
   }, true);
 
-  document.addEventListener('selectionchange', schedule);
-  new MutationObserver(() => {
-    if (item || pending || chat || !window.getSelection()?.isCollapsed) schedule();
+  document.addEventListener('selectionchange', () => {
+    if (!chat && !pending) schedule();
+  });
+  new MutationObserver(records => {
+    // Streaming replies and unrelated page updates need no selection work.
+    // Still release the IPC session when the native popup unmounts.
+    if (chat) {
+      if (!chat.host.isConnected) schedule();
+      return;
+    }
+    if (pending || (item && (!item.isConnected || !anchor.isConnected))) return schedule();
+    if (!item && window.getSelection()?.isCollapsed) return;
+    for (const record of records) {
+      // React can reuse the same button for a different command.
+      if (record.type === 'attributes' || (item && anchor.contains(record.target))) {
+        recheckAnchor = true;
+        return schedule();
+      }
+      if (item) continue;
+      const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+      if (target?.closest(menuRoots)) return schedule();
+      for (const node of record.addedNodes) {
+        if (node.nodeType === Node.ELEMENT_NODE && (node.matches(menuRoots) || node.querySelector(menuRoots))) return schedule();
+      }
+    }
   }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true,
     attributeFilter: ['data-notion-switch-selection-chat-ready'] });
   const markReady = () => { document.documentElement.dataset.notionSwitchSelectionChatMenu = '1'; };
