@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { atomicJson, layoutNodes, selectedNodes, recognitionResult, reportDetail } = require('./model.cjs');
 const { verificationTitle } = require('./report-markdown.cjs');
+const { recognitionForReading } = require('./ocr-text.cjs');
 const { ownedExport } = require('./history.cjs');
 function prepareLocalOutput(job, downloadsDirectory) {
   if (job.exportOwned && job.exportDirectory) {
@@ -75,9 +76,9 @@ function writeLocalOutput(job) {
   }
   fs.writeFileSync(path.join(directory, '原文.md'), text.join('\n'), { mode: 0o600 });
   const analysisText = key => nodes.flatMap((node, index) => {
-    const evidence = recognitionResult(job.analyses[node.id], key);
+    const evidence = recognitionForReading(recognitionResult(job.analyses[node.id], key), key);
     if (!evidence) return [];
-    const body = key === 'ocr' ? [evidence.note, evidence.text].filter(Boolean).join('\n\n') : evidence.text || evidence.note || '';
+    const body = key === 'ocr' ? [evidence.note, evidence.text?.replaceAll('\n', '  \n')].filter(Boolean).join('\n\n') : evidence.text || evidence.note || '';
     return [`## 素材 ${index + 1}\n\n${body}`];
   }).join('\n\n');
   for (const [key, name] of [['transcript', '逐字稿.md'], ['vision', '图片与画面识别.md'], ['ocr', '关键帧文字.md']]) {

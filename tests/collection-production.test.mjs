@@ -118,10 +118,38 @@ test('hundreds of short legacy production prompt lines remain in one copyable No
   assert.equal(content, lines.join('\n'));
 });
 
+test('a long lecture displays corrected explanations while locating them with the literal transcript', async () => {
+  const f = fixture(messages => {
+    if (messages[0].content.includes('只输出证据笔记')) {
+      assert.match(messages[1].content, /要点供人阅读.*同音字.*引文只用于定位/);
+      return messages.at(-1).content.includes('猎王记') ? [
+        '- [口述] [要点] 讲者对照《列王纪》和《历代志》，解释两种叙述为什么选取不同的事件。 [回看]「《猎王记》与《历代志》」',
+        '- [口述] [要点] 讲者从先知的角度解释亡国的原因。[听写待核实：猎王记] [回看]「猎王记从先知的角度出发出发」',
+        '- [口述] [要点] 无来源的改写。 [回看]「原文未提到的内容」'
+      ].join('\n') : '- [画面OCR] [要点] 课件对照两卷书的叙述视角。 [回看]「《列王纪》与《历代志》」';
+    }
+    if (messages[0].content.includes('生成首屏')) {
+      assert.match(messages[2].content, /分段要点[\s\S]*《列王纪》/);
+      assert.doesNotMatch(messages[2].content, /猎王记|出发出发/);
+      return '## 专业结论\n本课对照两卷书。';
+    }
+    assert.match(messages[1].content, /只写「展开细节」[\s\S]*把推理讲完[\s\S]*课堂问答/);
+    assert.match(messages[1].content, /同音错字[\s\S]*引文必须逐字相符/);
+    return '## 专业结论\n本课对照两卷书。\n## 展开细节\n### 详情｜课程与案例\n- **两个角度** 讲者解释了为何选取不同事件。';
+  }, 'auto');
+  const text = '第一课：《猎王记》与《历代志》\n猎王记从先知的角度出发出发\n' + '等下一张幻灯片。\n'.repeat(2600);
+  f.job.analyses.v = { transcript: { text }, ocr: { text: '视频时间约 6584.7 秒：《列王纪》与《历代志》' } };
+  const report = await f.run();
+  assert.match(report.text, /分段要点[\s\S]*逐字稿 · 第 1 行\*\* 讲者对照《列王纪》[\s\S]*第 2 行\*\* 讲者从先知的角度/);
+  assert.match(report.text, /关键帧文字 · 约 01:49:44\.7\*\* 课件对照/);
+  assert.doesNotMatch(report.text, /猎王记|出发出发|无来源的改写|\[回看\]|\[要点\]/);
+  assert.equal(f.job.analyses.v.transcript.text, text);
+});
+
 test('long materials keep source headings, corrected decisions and unique verified notes across chunks', async () => {
   const f = fixture(messages => messages[0].content.includes('只输出证据笔记')
     ? '- [回看]「请等待切换到下一个画面。」\n- [回看]「限额为 20 份。」[实操缺口待核实：界面]\n- [回看]「没有这句话。」'
-    : '## 专业结论\n需要测试。', 'auto');
+    : messages[0].content.includes('生成首屏') ? '## 专业结论\n需要测试。' : '## 展开细节\n### 详情｜课程与案例\n- 如何测试。', 'auto');
   f.job.analyses.v = { transcript: { text: '[00:02:00] 第一课：如何测试。\n' + '请等待切换到下一个画面。\n'.repeat(1900) +
     '限额为 20 份。\n[00:43:00] 更正：限额提升到 30 份。' } };
   const result = await f.run();
@@ -132,28 +160,30 @@ test('long materials keep source headings, corrected decisions and unique verifi
 test('a long meeting retains the last decision and source location even if the overview drops it', async () => {
   const f = fixture((messages, n) => {
     if (messages[0].content.includes('只输出证据笔记')) return n === 1 ? '- 先确认范围。' : '- 最终决定暂停迁移，保留旧入口。';
+    if (!messages[0].content.includes('生成首屏')) return '## 展开细节\n### 详情｜会议决定与待办\n- 先确认范围。';
+    assert.match(messages[2].content, /最终决定暂停迁移/);
     return '## 专业结论\n先确认范围。\n## 费曼解释\n从现有入口开始。';
   }, 'auto');
   f.job.analyses.v = { transcript: { text: '先确认范围。'.repeat(3800) + '\n[00:41:20 → 00:42:00] 最终决定暂停迁移，保留旧入口。' } };
   const r = await f.run();
   assert.match(r.text, /^## 专业结论\n先确认范围。\n## 费曼解释\n从现有入口开始。/);
   assert.match(r.text, /### 详情｜分段要点[\s\S]*素材 1 · 逐字稿[\s\S]*00:41:20[\s\S]*最终决定暂停迁移/);
-  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls.length, 4);
 });
 
 test('optional learning details are foldable and retain citation checks', async () => {
   const f = fixture(() => '## 专业结论\n检查资料。\n## 展开细节\n### 详情｜资源清单\n- **示例站** 用于参考。\n### 详情｜会议决定与待办\n- 提案仍待决定。', 'auto');
   const result = await f.run();
   assert.match(result.text, /资源清单[\s\S]*会议决定与待办/);
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 2);
 });
 
 test('explicitly numbered lessons trigger a targeted repair if one lesson was omitted', async () => {
-  const f = fixture((_, n) => '## 专业结论\n先检查格式，再上传。\n## 展开细节\n### 详情｜课程与案例\n- 第一课 先检查格式。' +
+  const f = fixture((_, n) => '## 专业结论\n先检查格式，再上传。\n## 展开细节\n### 详情｜课程与案例\n- **第一课** 先检查格式。\n- **检查原因** 格式不对会导致上传失败。' +
     (n > 1 ? '\n- 第二课 再上传。' : ''), 'auto');
   f.job.analyses.v = { transcript: { text: '[00:00:00] 第一课：先检查格式。\n[00:04:05] 第二课：再上传。' } };
   const result = await f.run();
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 3);
   assert.match(f.calls[1].at(-1).content, /课程与案例.*2 个不同编号/);
   assert.match(result.text, /第二课 再上传/);
 });
@@ -168,18 +198,19 @@ test('a failed visual pass preserves the transcript without inventing a producti
 });
 
 test('the two report modes share evidence but keep teaching criteria and their own retry state separate', async () => {
-  const f = fixture((_, n) => n === 1 ? '## 专业结论\n使用录音轨道。' : lesson, 'both');
+  const f = fixture((_, n) => n === 1 ? '## 展开细节\n### 详情｜课程与案例\n- 使用录音轨道。' :
+    n === 2 ? '## 专业结论\n使用录音轨道。' : lesson, 'both');
   const report = await f.run();
   assert.deepEqual(report.reports.map(r => r.key), ['content', 'style']);
   assert.doesNotMatch(report.reports[0].text, /关键效果跟做/);
   assert.match(report.reports[1].text, /关键效果跟做/);
   f.job.extraction = report;
   await f.run();
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 3);
   f.job.notionWriteStarted = true;
   f.job.reportWrites = { style: { writeFingerprint: 'old' } };
   f.job.analyses.v.vision.text += ' 结尾标志很亮。';
   f.job.options.extraction.mode = 'style';
   await f.run();
-  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls.length, 4);
 });

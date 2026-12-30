@@ -1,4 +1,5 @@
 const { reportDetail } = require('./model.cjs');
+const { formatVideoTimes, videoTimePrefix } = require('./ocr-text.cjs');
 
 const detailsTitle = '展开细节';
 const detailsHeading = `## ${detailsTitle}`;
@@ -46,7 +47,7 @@ function orderSections(sections, titles) {
   return [...byTitle].filter(([, bodies]) => bodies.size).map(([title, bodies]) => ({ title, body: [...bodies.values()].join('\n\n') }));
 }
 
-function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
+function prepareReport(markdown, { visual, hasReadableText, sourceIds, detailsOnly = false }) {
   const opening = [], details = [], problems = [];
   const reject = message => { if (!problems.includes(message)) problems.push(message); };
   const expected = visual ? visualOpening : contentOpening;
@@ -98,7 +99,7 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
   }
   if (lead.length) reject('展开细节中的正文缺少「### 详情｜标题」归属。');
   const openingSections = orderSections(opening.map(({ title, lines }) => ({ title, body: lines.join('\n') })).filter(({ body }) => body.trim()), expected);
-  if (!openingSections.some(section => section.title === required)) reject(openingProblem);
+  if (!detailsOnly && !openingSections.some(section => section.title === required)) reject(openingProblem);
   let front = openingSections.map(({ title, body }) => `## ${title}\n${body}`).join('\n').trim();
   const agentHeading = '\n## 给 AI 的指令\n', agentAt = visual ? -1 : front.indexOf(agentHeading);
   if (agentAt >= 0) {
@@ -122,6 +123,11 @@ function prepareReport(markdown, { visual, hasReadableText, sourceIds }) {
   });
   if (!visual && /\[S\d+\]/.test(front)) reject('首屏含外部来源编号；外部资料只允许放在「补充核验」，首屏仅依据原素材。');
   const folded = visual ? sections : orderSections(sections, expectedDetails);
+  if (detailsOnly) {
+    front = '';
+    if (!folded.some(section => ![verificationTitle, evidenceTitle].includes(section.title)))
+      reject('必须先写展开细节，至少一个「### 详情｜标题」包含可供总结的原素材内容。');
+  }
   const detailText = folded.length ? [detailsHeading, ...folded.map(({ title, body }) => `### 详情｜${title}\n${body}`)].join('\n') : '';
   return { valid: !problems.length, problems, front, detailText, text: [front, detailText].filter(Boolean).join('\n\n') };
 }
@@ -135,7 +141,7 @@ function proseLabels(markdown, inEvidence = false) {
   // Keep literal text inside quotes, Markdown links, and inline code intact.
   return markdown.split(/(`+[^`\r\n]+`+|「[^」\r\n]*」|“[^”\r\n]*”|\[[^\]\r\n]+\]\([^\r\n]*?\))/u).map((part, index) => {
     if (index % 2) return part;
-    return part.replace(/(\*\*)?[\[［【]([^\]］】\r\n]+)[\]］】](\*\*)?/gu, (tag, before, label, after) => {
+    return formatVideoTimes(part).replace(/(\*\*)?[\[［【]([^\]］】\r\n]+)[\]］】](\*\*)?/gu, (tag, before, label, after) => {
       const parts = label.trim().replace(/^来源\s*[：:]\s*/u, '').match(/^([^：:]+)(?:[：:]\s*(.*))?$/u);
       if (!parts) return tag;
       const [, name, detail] = parts;
@@ -162,9 +168,11 @@ function verifiedEvidence(markdown, sources) {
     const at = quote && source ? source.indexOf(quote) : -1;
     if (at < 0) continue;
     const lineStart = source.lastIndexOf('\n', at - 1) + 1;
-    const time = source.slice(lineStart, at).match(/^(视频时间(?:约)?\s*\d[\d.、–—~\- ]*秒)(?:（[^）]*）)?[：:]\s*/u)?.[1];
+    const included = at === lineStart && ['关键帧文字', '邻帧位置核对'].includes(field) && quote.match(videoTimePrefix);
+    const time = included ? included[1] : source.slice(lineStart, at).match(videoTimePrefix)?.[1];
+    const excerpt = included ? quote.slice(included[0].length) : quote;
     const caption = proseLabels(claim);
-    if (caption) rows.add(`- **${caption}** 素材 ${number} · ${evidenceFields.get(field)}${time ? ' · ' + time : ''} · 「${quote}」`);
+    if (caption && excerpt) rows.add(`- **${caption}** 素材 ${number} · ${evidenceFields.get(field)}${time ? ' · ' + formatVideoTimes(time) : ''} · 「${excerpt}」`);
   }
   return [...rows];
 }
@@ -188,7 +196,7 @@ function formatReportForReading(markdown, sources) {
     } else body.push(proseLabels(section).trim());
   }
   const rows = [...new Set(verified)].join('\n');
-  const overview = markdown.startsWith('## 专业结论\n') ? basis[0]?.match(/^[^-\n][^\n]*/u)?.[0] : '';
+  const overview = /^## (?:专业结论|展开细节)\n/u.test(markdown) ? basis[0]?.match(/^[^-\n][^\n]*/u)?.[0] : '';
   if (overview) basis[0] = basis[0].slice(overview.length).trim();
   const evidence = [overview, rows, ...basis].filter(Boolean).join('\n\n');
   const text = pyramidConclusion(body.filter(Boolean).join('\n'));

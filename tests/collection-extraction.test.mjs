@@ -12,6 +12,9 @@ const { ProviderRouter, MAX_OUTPUT_TOKENS } = require('../src/provider.cjs');
 const { renderDocument } = require('../src/collection/notion.cjs');
 const { prepareLocalOutput, writeLocalOutput } = require('../src/collection/local-output.cjs');
 
+const isOpening = messages => messages[0].content.includes('根据已核对的展开细节生成首屏');
+const details = text => '## 展开细节\n### 详情｜课程与案例\n- ' + text;
+
 test('summaries put only grounded source excerpts in the final evidence toggle in Notion and local Markdown', async t => {
   // macOS exposes the temporary directory through /var, a symlink rejected by ownedExport.
   const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'collection-summary-evidence-'));
@@ -23,7 +26,8 @@ test('summaries put only grounded source excerpts in the final evidence toggle i
       ocr: { text: '视频时间约 12.3 秒：请先核对字幕颜色。' }, transcript: { text: '字幕颜色能区分信息层级。' }
     } } };
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
-    assert.match(messages[1].content, /查看依据.*可逐字核对的原句/);
+    if (isOpening(messages)) assert.doesNotMatch(messages[2].content, /错误的来源|蓝色代表标题/);
+    else assert.match(messages[1].content, /查看依据.*可逐字核对的原句/);
     yield [
       '## 专业结论', '- **[画面OCR]** 先核对字幕颜色。', '- 【口述】用颜色区别层级。',
       '- 色值 [OCR待核实：#A0F]。保留命令 `check[OCR]`。',
@@ -41,13 +45,13 @@ test('summaries put only grounded source excerpts in the final evidence toggle i
   assert.doesNotMatch(body.replace('`check[OCR]`', ''), /\[画面OCR\]|【口述】|\[OCR/);
   assert.match(body, /^## 专业结论\n先核对字幕颜色。\n\n- 用颜色区别层级。/);
   assert.match(body, /色值（画面文字待核实：#A0F）。保留命令 `check\[OCR\]`。/);
-  assert.match(basis, /素材 1 · 画面文字 · 视频时间约 12\.3 秒 · 「请先核对字幕颜色。」/);
+  assert.match(basis, /素材 1 · 画面文字 · 约 00:12\.3 · 「请先核对字幕颜色。」/);
   assert.match(basis, /素材 1 · 语音逐字稿 · 「字幕颜色能区分信息层级。」/);
   assert.doesNotMatch(basis, /错误的来源|没有出现的词|蓝色代表标题/);
   const blocks = renderDocument(document, document.nodes, {}, job.analyses, [], report, job.layout).blocks;
   const toggle = blocks.find(block => block.toggle?.rich_text[0].text.content === '查看依据').toggle;
   assert.equal(toggle.children[0].paragraph.rich_text[0].text.content, '字幕颜色用于区分信息层级。');
-  assert.match(toggle.children[1].bulleted_list_item.rich_text.map(span => span.text.content).join(''), /核对颜色.*12\.3 秒/);
+  assert.match(toggle.children[1].bulleted_list_item.rich_text.map(span => span.text.content).join(''), /核对颜色.*00:12\.3/);
   const details = blocks.filter(block => block.toggle).map(block => block.toggle);
   assert.deepEqual(details.map(detail => detail.rich_text[0].text.content), ['实操复刻步骤与避坑清单', '去口水话精简稿', '查看依据', '识别附录', '语音逐字稿']);
   assert.ok(details.slice(0, 3).every(detail => detail.children[0].type === 'paragraph' && detail.children[1].type === 'bulleted_list_item'));
@@ -58,7 +62,64 @@ test('summaries put only grounded source excerpts in the final evidence toggle i
   const exported = fs.readFileSync(path.join(directory, 'AI提取结果.md'), 'utf8');
   assert.ok(exported.startsWith('# ' + job.document.title + ' · ' + report.name + '\n'));
   assert.match(exported, /<summary>去口水话精简稿<\/summary>\n\n颜色承担了区分字幕层级的作用。\n\n- \*\*核对颜色\*\*/);
-  assert.match(exported, /<details>\s*<summary>查看依据<\/summary>[\s\S]*12\.3 秒[\s\S]*<\/details>$/);
+  assert.match(exported, /<details>\s*<summary>查看依据<\/summary>[\s\S]*00:12\.3[\s\S]*<\/details>$/);
+});
+
+test('dense video times are compact in both Notion layouts and Markdown without changing source or speech', t => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'collection-ocr-time-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const document = normalizeDocument({ url: 'https://example.com/demo', nodes: [{ kind: 'video', url: 'https://example.com/demo.mp4' }] });
+  const range = '视频时间约 6584.7–6601.4、6657.3–6668.5 秒';
+  const raw = '【精扫画面文字】\n' + range + '：打开设置\n' + range + '：亮度 6O% [待核实]\n视频时间约 6669.0 秒：保存';
+  const note = '本机精扫 1200 张，采样间隔约 5.56 秒。同文合并并保留各采样时间段，英文按邻帧可读文字校对。不确定的数值保留原读法。';
+  const speech = '视频时间约 12 秒：不要改动口述原文。';
+  const analyses = { [document.nodes[0].id]: { ocr: { dense: true, text: raw, note, rawText: raw }, transcript: { text: speech },
+    frameVerification: { text: '视频时间约 6669.5 秒（邻帧 OCR）：确认' } } };
+  const expected = '〔约 01:49:44.7–01:50:01.4、01:50:57.3–01:51:08.5〕 打开设置\n　亮度 6O% [待核实]\n〔约 01:51:09〕 保存';
+  for (const layout of [undefined, 'result-first']) {
+    const { blocks } = renderDocument(document, document.nodes, {}, analyses, [], null, layout);
+    const texts = blocks.flatMap(b => b.toggle?.children || [b]).map(b => b.paragraph?.rich_text[0].text.content).filter(Boolean);
+    assert.ok(texts.includes(speech));
+    assert.ok(texts.includes('精扫 1200 帧，约每 5.56 秒取样。'));
+    assert.ok(texts.includes(expected + '\n\n【邻帧位置核对】\n〔约 01:51:09.5（邻帧 OCR）〕 确认'));
+  }
+  const job = { id: 'time-test', document, options: preferences(), resources: {}, analyses };
+  const directory = prepareLocalOutput(job, root);
+  writeLocalOutput(job);
+  const read = name => fs.readFileSync(path.join(directory, name), 'utf8');
+  assert.ok(read('关键帧文字.md').includes(expected.replaceAll('\n', '  \n')));
+  assert.ok(read('关键帧文字原始记录.md').includes(raw));
+  assert.ok(read('逐字稿.md').includes(speech));
+  const saved = JSON.parse(read('content.json')).analyses[document.nodes[0].id].ocr;
+  assert.equal(saved.text, raw);
+  assert.equal(saved.note, note);
+});
+
+test('segment notes and verified excerpts locate disjoint OCR spans without copying their raw labels', () => {
+  const { learningIndex } = require('../src/collection/learning-details.cjs');
+  const { verifiedEvidence } = require('../src/collection/report-markdown.cjs');
+  const label = '素材 1 · 关键帧文字';
+  const line = '视频时间约 6584.7–6601.4、6657.3–6668.5 秒：先核对颜色。';
+  const text = '视频时间约 0.0 秒：开场\n' + line;
+  const where = '约 01:49:44.7–01:50:01.4、01:50:57.3–01:51:08.5';
+  for (const quote of [line, '先核对颜色。']) {
+    const index = learningIndex([{ text, offset: 0 }], ['- [回看]「' + quote + '」'], [{ valueStart: 0, end: text.length, label }], text);
+    assert.ok(index.includes(label + ' · ' + where + '** 「先核对颜色。」'));
+    const verified = verifiedEvidence('- **颜色** ' + label + ' · 「' + quote + '」', new Map([[label, text]]));
+    assert.deepEqual(verified, ['- **颜色** 素材 1 · 画面文字 · ' + where + ' · 「先核对颜色。」']);
+  }
+});
+
+test('two distinct points can cite one OCR line without duplicating the same point', () => {
+  const { learningIndex } = require('../src/collection/learning-details.cjs');
+  const label = '素材 1 · 关键帧文字', quote = 'Press T for replay and R to reset.';
+  const text = '视频时间约 6584.7 秒：' + quote;
+  const notes = ['T 回放。', 'R 重置。', 'T 回放。'].map(summary =>
+    '- [画面OCR] [要点] ' + summary + ' [回看]「' + quote + '」').join('\n');
+  const index = learningIndex([{ text, offset: 0 }], [notes], [{ valueStart: 0, end: text.length, label }], text);
+  assert.equal(index.match(/T 回放。/g).length, 1);
+  assert.equal(index.match(/R 重置。/g).length, 1);
+  assert.equal(index.match(/01:49:44.7/g).length, 2);
 });
 
 test('late dense OCR preserves an already published transcript report only when other inputs match', async () => {
@@ -101,7 +162,7 @@ test('video understanding sends max reasoning even with only a transcript and gl
   const job = { document, options: preferences(), resources: { [id]: { asset: { path: '/video.mp4', audio: true } } },
     analyses: { [id]: { transcript: { text: '先准备字幕。' } } } };
   await new CollectionExtraction({ provider }).run(job, document.nodes, { signal: new AbortController().signal });
-  assert.deepEqual(requests, [['enabled', 'max']]);
+  assert.deepEqual(requests, [['enabled', 'max'], ['enabled', 'max']]);
 });
 
 test('extraction uses the supported output budget instead of truncating reports at 8192 tokens', async () => {
@@ -119,7 +180,7 @@ test('extraction uses the supported output budget instead of truncating reports 
   const job = { document, options: preferences(), resources: {}, analyses: {} };
   const result = await new CollectionExtraction({ provider }).run(job, document.nodes, { signal: new AbortController().signal });
   assert.match(result.text, /完整保留最后一步/);
-  assert.deepEqual(budgets, [MAX_OUTPUT_TOKENS]);
+  assert.deepEqual(budgets, [MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS]);
 });
 
 test('complete extraction reports over 100,000 characters are retained without an extra local output ceiling', async () => {
@@ -187,7 +248,8 @@ test('article text and images keep their order, original audio/video precedes th
 test('pure articles use the same writing template and checkpoint every selected chunk', async () => {
   const calls = [], provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate(input) {
     calls.push(input);
-    yield input.messages[0].content.includes('只输出证据笔记') ? '- [正文] 有证据的论点' : '## 专业结论\n- 有证据的结论';
+    yield input.messages[0].content.includes('只输出证据笔记') ? '- [正文] 有证据的论点' :
+      isOpening(input.messages) ? '## 专业结论\n- 有证据的结论' : details('有证据的论点');
   } };
   const doc = normalizeDocument({ title: '原文', url: 'https://example.com/a', nodes: [
     { kind: 'paragraph', text: '完整原文'.repeat(9000) }, { kind: 'paragraph', text: '未选择的私人段落' }, { kind: 'image', url: 'https://example.com/illustration.jpg' }
@@ -196,8 +258,8 @@ test('pure articles use the same writing template and checkpoint every selected 
   const job = { options, document: doc, analyses: {} };
   const engine = new CollectionExtraction({ provider });
   const result = await engine.run(job, [doc.nodes[0], doc.nodes[2]], { signal: new AbortController().signal });
-  assert.equal(calls.length, 3);
-  assert.ok(calls.every(call => call.messages[1].content.includes('保留数字和步骤') && call.messages[1].content.includes('记忆点')));
+  assert.equal(calls.length, 4);
+  assert.ok(calls.slice(0, 3).every(call => call.messages[1].content.includes('保留数字和步骤') && call.messages[1].content.includes('记忆点')));
   assert.ok(calls.every(call => !JSON.stringify(call.messages).includes('未选择的私人段落')));
   assert.ok(calls.slice(0, 2).every(call => call.messages[1].content.includes('只输出当前范围的紧凑证据笔记') && !call.messages[1].content.includes('## 费曼解释')));
   assert.match(calls[2].messages[1].content, /本次正文只覆盖节选/);
@@ -208,11 +270,12 @@ test('pure articles use the same writing template and checkpoint every selected 
   assert.ok(plan.blocks.findIndex(block => block.heading_1?.rich_text[0].text.content.includes('文章精读')) < plan.slots[doc.nodes[0].id].start);
   job.extraction = result;
   await engine.run(job, [doc.nodes[0], doc.nodes[2]], { signal: new AbortController().signal });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
 });
 
-test('long article batches produce intermediate notes before the single final rewrite', async () => {
+test('long article batches produce intermediate notes before the detail and opening passes', async () => {
   const phases = [], provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+    if (isOpening(messages)) { phases.push('opening'); yield '## 专业结论\n核心结论'; return; }
     const prompt = messages[1].content;
     if (prompt.includes('个素材片段。')) {
       assert.match(messages[0].content, /只输出证据笔记/);
@@ -232,20 +295,21 @@ test('long article batches produce intermediate notes before the single final re
   const document = normalizeDocument({ url: 'https://example.com/article', nodes: [{ kind: 'paragraph', text: '完整原文'.repeat(52500) }] });
   const job = { options: preferences(), document, analyses: {} };
   const result = await new CollectionExtraction({ provider }).run(job, document.nodes);
-  assert.deepEqual(phases, [...Array(10).fill('fragment'), 'intermediate', 'intermediate', 'final']);
+  assert.deepEqual(phases, [...Array(10).fill('fragment'), 'intermediate', 'intermediate', 'final', 'opening']);
   assert.match(result.text, /按原顺序的精简稿/);
 });
 
 test('long evidence notes still merge to a complete report when every note exceeds the old merge threshold', async () => {
   const phases = [], provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
-    if (messages[1].content.includes('个素材片段。')) { phases.push('fragment'); yield '- ' + '证据'.repeat(30000); }
+    if (isOpening(messages)) { phases.push('opening'); yield '## 专业结论\n完整结果'; }
+    else if (messages[1].content.includes('个素材片段。')) { phases.push('fragment'); yield '- ' + '证据'.repeat(30000); }
     else if (messages[0].content.includes('当前阶段为最终成稿')) { phases.push('final'); yield '## 专业结论\n完整结果\n## 展开细节\n### 详情｜去口水话精简稿\n- 原文末尾证据已保留'; }
     else { phases.push('intermediate'); yield '- 合并后的原文证据'; }
   } };
   const document = normalizeDocument({ url: 'https://example.com/article', nodes: [{ kind: 'paragraph', text: '原文'.repeat(15000) }] });
   const job = { options: preferences(), document, analyses: {} };
   const result = await new CollectionExtraction({ provider }).run(job, document.nodes);
-  assert.match(result.text, /原文末尾证据已保留/); assert.equal(phases.at(-1), 'final');
+  assert.match(result.text, /原文末尾证据已保留/); assert.deepEqual(phases.slice(-2), ['final', 'opening']);
   assert.equal(job.extractionWork.parts.length, 2);
 });
 
@@ -294,10 +358,231 @@ test('evidence review accepts an idiomatic first step while rejecting an unprove
   await assert.rejects(reviewContentEvidence({ ...args, draft: activeDraft }), /终稿证据核对/);
 });
 
+test('row audits reject conflicts, missing facts, invalid ranges and out-of-order output', async () => {
+  const { auditLines, auditSegment, parseReview } = require('../src/collection/segment-audit.cjs');
+  assert.deepEqual(auditLines('  第一行 \n\n 第二行\r\n '), ['第一行', '第二行']);
+  for (const response of ['1 K\n2 C', '1 D', '1-2 C\n2 U', '1-2 C\n3 D', '2 D\n1 C', '1-2 X']) {
+    assert.equal(parseReview(response, 2).valid, false, response);
+  }
+  const responses = ['1 K 旧按键', '1 K 旧按键\n2–3 D\n4 U'];
+  const result = await auditSegment(['键位', '键位', '键位', '???'], '第一段', async messages => {
+    if (messages.length > 2) assert.match(messages.at(-1).content, /2、3、4/);
+    return responses.shift();
+  });
+  assert.deepEqual(result.codes, [...'KDDU']);
+  await assert.rejects(auditSegment(['键位'], '第二段', async () => '1 K'), /保留已完成/);
+});
+
+test('opening resumes from the published detail text alone, ignoring premature conclusions and discarded evidence', async () => {
+  const document = normalizeDocument({ url: 'https://example.com/article', nodes: [
+    { kind: 'paragraph', text: '未采用的初稿上限是 99 份。更正后限额为 30 份。' }
+  ] });
+  const job = { options: preferences({ extraction: { mode: 'auto', preference: '只关注最后的限额' } }), document, analyses: {} };
+  let saved, basis, drafts = 0, openings = 0;
+  const engine = new CollectionExtraction({ provider: {
+    config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+      if (!isOpening(messages)) {
+        drafts++;
+        assert.match(messages[1].content, /只关注最后的限额/);
+        assert.match(messages[2].content, /99 份/);
+        yield ['## 专业结论', '抢先写出的错误结论。', details('更正后限额为 30 份。'),
+          '### 详情｜查看依据', '- **限额** 素材 1 · 正文 · 「更正后限额为 30 份。」',
+          '- **错误** 素材 1 · 正文 · 「并不存在的引文」'].join('\n');
+        return;
+      }
+      assert.equal(messages.length, 3);
+      assert.doesNotMatch(JSON.stringify(messages), /只关注最后的限额|99 份|抢先写出|并不存在的引文/);
+      basis = messages[2].content;
+      assert.match(basis, /^## 展开细节[\s\S]+查看依据[\s\S]+30 份/);
+      if (!openings++) throw Error('interrupted after details');
+      yield ['## 专业结论', '限额为 30 份。', '## 费曼解释', '最多能领 30 份。',
+        '## 给 AI 的指令', '请检查我是否超过 30 份。', details('禁止覆盖原有细节。')].join('\n');
+    }
+  } });
+  await assert.rejects(engine.run(job, document.nodes, { save: () => { saved = JSON.parse(JSON.stringify(job)); } }), /interrupted/);
+  const result = await engine.run(saved, document.nodes);
+  assert.deepEqual([drafts, openings], [1, 2]);
+  assert.deepEqual(result.text.match(/^## .+$/gm), ['## 专业结论', '## 费曼解释', '## 给 AI 的指令', '## 展开细节']);
+  assert.equal(result.text.slice(result.text.indexOf('## 展开细节')), basis);
+});
+
+test('shortening the opening keeps coaching and checked details, even if shortening fails', async () => {
+  const document = normalizeDocument({ url: 'https://example.com/article', nodes: [{ kind: 'paragraph', text: '先查单位。' }] });
+  const instruction = '请逐项检查单位。', body = details('先查单位。'), long = '先查单位。'.repeat(200);
+  for (const fail of [false, true]) {
+    const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+      if (!isOpening(messages)) { yield body; return; }
+      if (messages.length === 3) { yield '## 专业结论\n' + long + '\n## 给 AI 的指令\n' + instruction; return; }
+      assert.equal(messages[2].content, body);
+      assert.doesNotMatch(messages[3].content, /请逐项检查单位/);
+      if (fail) throw Error('optional shortening failed');
+      yield '## 专业结论\n先查单位。';
+    } };
+    const result = await new CollectionExtraction({ provider }).run({ options: preferences(), document, analyses: {} }, document.nodes);
+    assert.equal(result.text, '## 专业结论\n' + (fail ? long : '先查单位。') + '\n\n## 给 AI 的指令\n' + instruction + '\n\n' + body);
+  }
+});
+
+test('segment changes require a literal quote from this segment and leave unrelated notes intact', async () => {
+  const { compareSegment, relatedNotes } = require('../src/collection/segment-comparison.cjs');
+  const draft = '- 旧版炉灶操作\n- 保留装备。';
+  const related = relatedNotes([draft, '- 炉灶按键功能调整。'])(0);
+  assert.match(related, /第 2 段.*按键功能调整/);
+  const compare = generate => compareSegment({ label: '第一段', lines: ['炉灶按 Q 选料。', '按 R 开煮。'],
+    draft, related, audit: { codes: 'DU', groups: [] }, valid: () => true, generate });
+  const foreign = '+ [画面OCR] [要点] 功能调整。 [回看]「按键功能调整」';
+  const fixed = await compare(async messages => {
+    assert.match(messages[1].content, /1 D 炉灶按 Q 选料。\n2 U 按 R 开煮。/);
+    if (messages.length === 2) return foreign;
+    return '~1 [画面OCR] [要点] 用 Q 选料。 [回看]「炉灶按 Q 选料。」\n+ [画面OCR] [要点] R 开煮。 [回看]「按 R 开煮。」';
+  });
+  assert.match(fixed, /用 Q 选料[\s\S]*保留装备[\s\S]*R 开煮/);
+  assert.doesNotMatch(fixed, /旧版|功能调整/);
+  assert.equal(await compare(async () => '无'), draft);
+  await assert.rejects(compare(async () => foreign), /查漏结果无法核对/);
+});
+
+test('even a single dense segment is checked before writing details', async () => {
+  const document = normalizeDocument({ url: 'https://example.com/lesson', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
+  const [video] = document.nodes;
+  const job = { options: preferences(), document, resources: { [video.id]: { asset: { path: '/lesson.mp4', audio: false, duration: 12 } } },
+    analyses: { [video.id]: { ocr: { dense: true, text: '【精扫画面文字】\n视频时间约 10 秒：按 R 开煮。' } } } };
+  const phases = [];
+  const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+    const system = messages[0].content;
+    if (system.startsWith('只做逐行')) {
+      phases.push('audit');
+      yield '1-' + (messages[1].content.split('\n').length - 1) + ' K 按 R 开煮';
+    } else if (system.includes('只输出证据笔记')) {
+      phases.push('notes'); yield '- 旧版说明';
+    } else if (system.startsWith('逐段查漏')) {
+      phases.push('check'); yield '~1 [画面OCR] [要点] 最新操作为按 R 开煮。 [回看]「按 R 开煮。」';
+    } else if (isOpening(messages)) {
+      phases.push('opening'); assert.doesNotMatch(messages[2].content, /旧版说明|精扫画面文字/);
+      yield '## 专业结论\n按 R 开煮。';
+    } else {
+      phases.push('details');
+      assert.match(messages.at(-1).content, /最新操作为按 R 开煮。/);
+      assert.doesNotMatch(messages.at(-1).content, /旧版说明/);
+      yield details('按 R 开煮。');
+    }
+  } };
+  const report = await new CollectionExtraction({ provider }).run(job, document.nodes);
+  assert.deepEqual(phases, ['audit', 'notes', 'check', 'details', 'opening']);
+  assert.equal(report.lineAudit[0].compared, true);
+});
+
+test('long video audits dense OCR before writing notes, and resumes from the saved audit', async () => {
+  const { guide } = require('../src/collection/segment-audit.cjs');
+  const calls = [], document = normalizeDocument({ url: 'https://example.com/lesson', nodes: [
+    { kind: 'video', url: 'https://example.com/lesson.mp4' }
+  ] });
+  const [video] = document.nodes;
+  const data = '【精扫画面文字】\n' + Array.from({ length: 600 }, (_, i) =>
+    '视频时间约 ' + i + ' 秒：在训练场上先放置靶子再试射。').join('\n');
+  const job = { options: preferences(), document, resources: { [video.id]: { asset: { path: '/game.mp4', audio: false, duration: 16200 } } },
+    analyses: { [video.id]: { ocr: { text: data, dense: true } } } };
+  let interrupt = true;
+  const provider = { config: () => ({ mode: 'deepseek', thinking: 'enabled' }), key: () => 'fixture',
+    async *generate({ messages, config }) {
+      if (messages[0].content === guide) {
+        calls.push('audit');
+        assert.equal(config.thinking, 'disabled');
+        yield '1-' + (messages[1].content.split('\n').length - 1) + ' K 放置靶子';
+      } else if (messages[1].content.includes('个素材片段。')) {
+        calls.push('notes');
+        assert.match(messages.at(-1).content, /逐行初审摘记[\s\S]+放置靶子/);
+        assert.equal(config.thinking, 'enabled');
+        if (interrupt) throw new Error('stop after audit');
+        yield '- 复核笔记';
+      } else if (messages[0].content.startsWith('逐段查漏')) {
+        calls.push('compare');
+        assert.equal(config.thinking, 'disabled');
+        assert.match(messages[1].content, /K 视频时间约 .*先放置靶子再试射/);
+        assert.match(messages[1].content, /其他段相关摘记（仅作对照）\n第 [12] 段 - 复核笔记/);
+        yield messages[1].content.startsWith('第 1/') ?
+          '+ [画面OCR] [要点] 放好靶子后试射。 [回看]「在训练场上先放置靶子再试射。」' : '无';
+      } else if (isOpening(messages)) {
+        calls.push('opening');
+        assert.match(messages[2].content, /分段要点[\s\S]*放好靶子后试射/);
+        yield '## 专业结论\n内容总结';
+      } else {
+        calls.push('final');
+        assert.match(messages.at(-1).content, /放好靶子后试射/);
+        assert.doesNotMatch(messages.at(-1).content, /视频时间约 599 秒/);
+        yield details('放好靶子后试射。');
+      }
+    } };
+  const service = new CollectionExtraction({ provider });
+  await assert.rejects(service.run(job, document.nodes), /stop after audit/);
+  interrupt = false;
+  const report = await service.run(job, document.nodes);
+  assert.deepEqual(calls, ['audit', 'notes', 'notes', 'audit', 'notes', 'compare', 'compare', 'final', 'opening']);
+  assert.equal(report.lineAudit.length, 2);
+  assert.equal(report.lineAudit.map(slice => slice.codes).join('').length, data.split('\n').length + 4);
+});
+
+test('long video reviews each slice before moving on and never resubmits the raw transcript for merging', async () => {
+  const calls = [];
+  const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+    calls.push(structuredClone(messages));
+    if (messages.at(-1).content.startsWith('只核对当前片段')) yield '- 复核后的证据';
+    else if (messages[1].content.includes('个素材片段。')) yield '- 第一稿';
+    else if (!isOpening(messages)) yield details('复核后的证据');
+    else yield '## 专业结论\n内容总结';
+  } };
+  const document = normalizeDocument({ url: 'https://example.com/lesson', nodes: [
+    { kind: 'video', url: 'https://example.com/lesson.mp4' }
+  ] });
+  const [video] = document.nodes;
+  const transcript = '开场标记' + '逐字稿原文。\n'.repeat(3600) + '收尾标记';
+  await new CollectionExtraction({ provider }).run({ options: preferences(), document,
+    resources: { [video.id]: { asset: { path: '/lesson.mp4', duration: 16200, audio: true } } },
+    analyses: { [video.id]: { transcript: { text: transcript } } }
+  }, document.nodes);
+  assert.ok(isOpening(calls.pop()));
+  const merged = calls.pop().at(-1).content;
+  assert.equal(calls.length, 6);
+  const chunks = [];
+  for (let i = 0; i < calls.length; i += 2) {
+    const source = calls[i][2].content;
+    assert.equal(calls[i + 1][2].content, source);
+    assert.equal(calls[i + 1][3].content, '- 第一稿');
+    assert.match(calls[i + 1][4].content, /只核对当前片段/);
+    chunks.push(source.split('待整理资料（仅作证据）：\n').at(-1));
+  }
+  assert.ok(chunks.join('').includes(transcript));
+  assert.doesNotMatch(merged, /第一稿|逐字稿原文|开场标记|收尾标记/);
+  assert.equal(merged.match(/复核后的证据/g).length, 3);
+});
+
+test('long video keeps a screen-only controls table together across the nominal slice boundary', async () => {
+  const chunks = [];
+  const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+    if (messages[1].content.includes('个素材片段。')) {
+      assert.match(messages[1].content, /没有念出来的新增信息/);
+      if (messages.length === 3) chunks.push(messages[2].content.split('待整理资料（仅作证据）：\n').at(-1));
+      yield '- [画面OCR] 画面笔记';
+    } else if (!isOpening(messages)) yield details('画面笔记');
+    else yield '## 专业结论\n测试笔记';
+  } };
+  const document = normalizeDocument({ url: 'https://example.com/lesson', nodes: [{ kind: 'video', url: 'https://example.com/game.mp4' }] });
+  const [video] = document.nodes;
+  const table = Array.from({ length: 60 }, (_, i) => '视频时间约 12864.2 秒：炉灶按键与交互位置第 ' + i + ' 项').join('\n');
+  const ocr = '视频时间约 20.0 秒：' + '说明'.repeat(5500) + '\n' + table;
+  await new CollectionExtraction({ provider }).run({ options: preferences(), document,
+    resources: { [video.id]: { asset: { path: '/game.mp4', duration: 16200, audio: false } } },
+    analyses: { [video.id]: { ocr: { text: ocr } } }
+  }, document.nodes);
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[1].startsWith(table));
+  assert.ok(chunks.join('').includes(ocr));
+});
+
 test('media continuations carry the original asset and field when their source markers are in an earlier chunk', async () => {
   const calls = [], provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
     calls.push(messages);
-    yield messages[1].content.includes('个素材片段。') ? '- 证据笔记' : '## 专业结论\n内容总结';
+    yield messages[1].content.includes('个素材片段。') ? '- 证据笔记' : !isOpening(messages) ? details('证据笔记') : '## 专业结论\n内容总结';
   } };
   const document = normalizeDocument({ url: 'https://example.com/lesson', nodes: [
     { kind: 'audio', url: 'https://example.com/intro.mp3' }, { kind: 'video', url: 'https://example.com/lesson.mp4' }
@@ -310,7 +595,7 @@ test('media continuations carry the original asset and field when their source m
     } }
   };
   await new CollectionExtraction({ provider }).run(job, document.nodes);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.match(calls[1][1].content, /片段开头来源为「素材 2 · 逐字稿」/);
   assert.match(calls[2][1].content, /片段开头来源为「素材 2 · 关键帧文字」/);
   assert.doesNotMatch(calls[3][1].content, /片段开头来源为/);
@@ -343,23 +628,24 @@ test('both video directions extract the script, and only the visual route search
 
   assert.equal((await run('auto')).type, '内容理解');
   assert.deepEqual(searches, []);
-  assert.match(calls[0][1].content, /## 专业结论.*## 费曼解释/s);
+  assert.match(calls[0][1].content, /只写「展开细节」/);
+  assert.match(calls[1][1].content, /## 专业结论.*## 费曼解释/s);
   const style = await run('style');
   assert.equal(style.type, '画面与视频制作拆解');
   assert.deepEqual(searches, ['字幕遮罩 A/B 16:9 教程']);
   assert.deepEqual(reads, [url]);
   assert.equal(closed, 1);
-  assert.match(calls[1][0].content, /怎样用代码实现/);
-  assert.match(calls[1][1].content, /字幕从画面下方出现/);
-  const [visuals, otherEvidence] = calls[1][1].content.split('其他素材证据节选');
+  assert.match(calls[2][0].content, /怎样用代码实现/);
+  assert.match(calls[2][1].content, /字幕从画面下方出现/);
+  const [visuals, otherEvidence] = calls[2][1].content.split('其他素材证据节选');
   assert.match(visuals, /素材 1 · 画面识别\n字幕从画面下方出现/);
   assert.match(otherEvidence, /素材 1 · 逐字稿/);
   assert.doesNotMatch(otherEvidence, /字幕从画面下方出现/);
-  assert.match(calls[2][1].content, /## 用我的内容做新视频.*## 展开细节/s);
-  assert.match(calls[2][1].content, /AI 参考复现路线.*技术实现与查证/s);
-  assert.match(calls[2][2].content, /使用遮罩裁切字幕/);
-  assert.doesNotMatch(calls[2][2].content, /加载中/);
-  assert.doesNotMatch(JSON.stringify(calls[2]), /未读摘要/);
+  assert.match(calls[3][1].content, /## 用我的内容做新视频.*## 展开细节/s);
+  assert.match(calls[3][1].content, /AI 参考复现路线.*技术实现与查证/s);
+  assert.match(calls[3][2].content, /使用遮罩裁切字幕/);
+  assert.doesNotMatch(calls[3][2].content, /加载中/);
+  assert.doesNotMatch(JSON.stringify(calls[3]), /未读摘要/);
   const remake = style.text.split('### 详情｜蒸馏原视频')[1].split('### 详情｜手把手教学')[0];
   assert.ok(remake.includes(url));
   assert.doesNotMatch(remake, /\[S\d+\]/);
@@ -369,12 +655,13 @@ test('both video directions extract the script, and only the visual route search
   assert.ok(notion.blocks.some(block => block.bulleted_list_item?.rich_text[0].text.link?.url === url));
 
   const combined = await run('both');
-  assert.deepEqual(thinking, Array(4).fill(['enabled', 'max']));
+  assert.deepEqual(thinking, Array(6).fill(['enabled', 'max']));
   assert.deepEqual(searches, ['字幕遮罩 A/B 16:9 教程', '字幕遮罩 A/B 16:9 教程']);
-  assert.match(calls[3][1].content, /费曼解释/);
-  assert.equal(calls[3].length, 3);
-  assert.doesNotMatch(calls[3][2].content, /使用遮罩裁切字幕/);
-  assert.match(calls[5][2].content, /使用遮罩裁切字幕/);
+  assert.match(calls[4][1].content, /只写「展开细节」/);
+  assert.match(calls[5][1].content, /费曼解释/);
+  assert.equal(calls[5].length, 3);
+  assert.doesNotMatch(calls[5][2].content, /使用遮罩裁切字幕/);
+  assert.match(calls[7][2].content, /使用遮罩裁切字幕/);
   assert.match(combined.text, /^# 内容理解\n[\s\S]+\n# 画面与视频制作拆解\n/);
   assert.deepEqual(combined.sources.map(source => source.url), [url]);
   assert.deepEqual(combined.reports.map(report => report.key), ['content', 'style']);
@@ -451,14 +738,14 @@ test('a concept summary opens with one conclusion and supporting points, then a 
     resources: { [video.id]: { asset: { path: '/video.mp4', audio: true } } } };
   const explanation = '控制变量，就是只改变想观察的那个条件，其余条件保持一致。两份水只差水温，糖溶解速度的差别就能帮助解释水温的作用。同时换糖或多搅几下，结果就会有好几个可能的原因。';
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
-    assert.match(messages[0].content, /先用普通段落写一句总判断，再列支撑它的并列理由/);
-    assert.match(messages[0].content, /由老师直接用具体例子和白话讲清因果，不要求读者复述或自测/);
-    assert.match(messages[0].content, /学术术语第一次出现时随句解释它的含义和在例子里的作用.*不另列术语表或加粗突出/);
+    if (!isOpening(messages)) { yield details(explanation); return; }
+    assert.match(messages[1].content, /一句完整的总判断[\s\S]*并列要点/);
+    assert.match(messages[1].content, /像老师[\s\S]*学术术语.*白话说清.*不单列术语表[\s\S]*复述、自测和练习不写进这一栏/);
     assert.match(messages[1].content, /按金字塔原理写/);
     yield `## 专业结论\n一次只改一个变量，结果才容易归因。\n**控制条件** 让其他条件保持一致。\n**比较结果** 将变化与本次调整对应。\n\n## 费曼解释\n${explanation}`;
   } };
   const result = await new CollectionExtraction({ provider }).run(job, document.nodes);
-  assert.equal(result.text, `## 专业结论\n一次只改一个变量，结果才容易归因。\n\n- **控制条件** 让其他条件保持一致。\n- **比较结果** 将变化与本次调整对应。\n\n## 费曼解释\n${explanation}`);
+  assert.equal(result.text.split('\n\n## 展开细节')[0], `## 专业结论\n一次只改一个变量，结果才容易归因。\n\n- **控制条件** 让其他条件保持一致。\n- **比较结果** 将变化与本次调整对应。\n\n## 费曼解释\n${explanation}`);
   const blocks = renderDocument(document, document.nodes, {}, job.analyses, [], result, 'result-first').blocks;
   const opening = blocks.findIndex(block => block.heading_2?.rich_text[0].text.content === '专业结论');
   assert.deepEqual(blocks.slice(opening, opening + 6).map(block => block.type), ['heading_2', 'paragraph', 'bulleted_list_item', 'bulleted_list_item', 'heading_2', 'paragraph']);
@@ -475,15 +762,16 @@ test('detailed learning summaries retain their evidence, expression analysis and
   let calls = 0;
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
     calls++;
-    assert.match(messages[0].content, /专业结论 → 费曼解释/);
+    if (!isOpening(messages)) { yield report.slice(report.indexOf('## 展开细节')); return; }
+    assert.match(messages[1].content, /专业结论 → 费曼解释/);
     assert.match(messages[1].content, /## 费曼解释/);
     assert.doesNotMatch(messages.map(({ content }) => content).join('\n'), /短版|350–650/);
     yield report;
   } };
   const result = await new CollectionExtraction({ provider }).run(job, document.nodes);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   assert.ok(report.length > 850);
-  assert.equal(result.text, report.replace('证据链与底层原理', '查看依据'));
+  assert.equal(result.text, report.replace('证据链与底层原理', '查看依据').replaceAll('视频时间约 10 秒', '约 00:10'));
 });
 
 test('sampled frame changes cannot become hard-cut facts in either report', async () => {
@@ -492,6 +780,9 @@ test('sampled frame changes cannot become hard-cut facts in either report', asyn
   const job = { options: preferences({ extraction: { mode: 'both' } }), document,
     analyses: { [video.id]: { vision: { text: '234.3 秒室内，242.2 秒室外' } } }, resources: { [video.id]: { asset: { path: '/video.mp4', audio: false } } } };
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+    if (!isOpening(messages) && !messages[1].content.includes('## 用我的内容做新视频')) {
+      yield details('采样画面不同。'); return;
+    }
     const title = messages[1].content.includes('## 用我的内容做新视频') ? '原片效果怎么做' : '专业结论';
     yield `## ${title}\n- 如 234.3→242.2→250.2 秒为硬切状态。\n- 仅依据字幕位置与关键帧硬切事实。\n- 片段间为硬切（关键帧 29→32 可对照）\`[素材可核对]\`。\n- 采样帧只见跳切换页，缓动待核实。\n- [补充建议] 复现时场景可直接硬切。`;
   } };
@@ -526,13 +817,13 @@ test('search planning retains late visual evidence and reports partial search fa
 test('pure text uses article analysis once, even when visual or both directions were selected', async () => {
   let calls = 0;
   const engine = new CollectionExtraction({ webSources: { openCollection: () => assert.fail('articles do not search') },
-    provider: { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate() { calls++; yield '## 专业结论\n原文'; } } });
+    provider: { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) { calls++; yield !isOpening(messages) ? details('原文') : '## 专业结论\n原文'; } } });
   const doc = normalizeDocument({ url: 'https://example.com/article', nodes: [{ kind: 'paragraph', text: '原文' }] });
   for (const mode of ['style', 'both']) {
     const job = { options: preferences({ extraction: { mode } }), document: doc, analyses: {} };
     assert.equal((await engine.run(job, doc.nodes)).type, '文章精读');
   }
-  assert.equal(calls, 2);
+  assert.equal(calls, 4);
 });
 
 test('retrying both directions reuses the first finished result after the second fails', async () => {
@@ -541,7 +832,7 @@ test('retrying both directions reuses the first finished result after the second
     if (messages[1].content.includes('## 用我的内容做新视频')) {
       if (++styleCalls === 1) throw Error('画面提取暂时失败');
       yield '## 原片效果怎么做\n画面结果';
-    } else { contentCalls++; yield '## 专业结论\n内容结果'; }
+    } else { contentCalls++; yield !isOpening(messages) ? details('内容结果') : '## 专业结论\n内容结果'; }
   } };
   const doc = normalizeDocument({ url: 'https://example.com/video', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
   const [video] = doc.nodes;
@@ -553,7 +844,7 @@ test('retrying both directions reuses the first finished result after the second
   await assert.rejects(engine.run(job, doc.nodes, { save: () => { persisted = JSON.parse(JSON.stringify(job)); } }), /画面提取暂时失败/);
   const combined = await engine.run(persisted, doc.nodes);
   assert.match(combined.text, /内容结果[\s\S]+画面结果/);
-  assert.equal(contentCalls, 1); assert.equal(styleCalls, 2);
+  assert.equal(contentCalls, 2); assert.equal(styleCalls, 2);
 });
 
 test('OCR-only reports repair unsupported speech labels and do not reuse an unsafe saved report', async () => {
@@ -563,8 +854,9 @@ test('OCR-only reports repair unsupported speech labels and do not reuse an unsa
     resources: { [video.id]: { asset: { path: '/video.mp4', audio: true } } },
     analyses: { [video.id]: { transcript: { text: ' ', note: '未识别到清晰语音' }, ocr: { text: '01:23 合上书' } } } };
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+    if (isOpening(messages)) { yield '## 专业结论\n合上书。'; return; }
     calls.push(messages);
-    const title = messages[1].content.includes('## 用我的内容做新视频') ? '原片效果怎么做' : '专业结论';
+    const title = messages[1].content.includes('## 用我的内容做新视频') ? '原片效果怎么做' : '展开细节\n### 详情｜课程与案例';
     assert.match(messages[0].content, /本轮证据没有可用语音转写/);
     const repair = messages.at(-1).content.includes('语音来源标注没有依据');
     if (repair) assert.match(messages.at(-1).content, /实际能从 OCR 核对时标 \[画面OCR\].+标 \[待核实\]/);
@@ -596,16 +888,17 @@ test('a transcript licenses speech labels only for the fragment that contains it
       assert.match(messages[0].content, /本轮证据没有可用语音转写/);
       if (calls.length === 2) yield '- ［口述］只在画面里的句子';
       else yield '- [画面OCR] 合上书。';
-    } else yield '## 专业结论\n- [口述] 真正转写的句子\n- [画面OCR] 合上书。';
+    } else if (!isOpening(messages)) yield details('真正转写的句子，合上书。');
+    else yield '## 专业结论\n- [口述] 真正转写的句子\n- [画面OCR] 合上书。';
   } };
   const engine = new CollectionExtraction({ provider });
   const result = await engine.run(job, document.nodes);
-  assert.match(result.text, /^## 专业结论\n真正转写的句子\n\n- 合上书。$/);
+  assert.match(result.text, /^## 专业结论\n真正转写的句子\n\n- 合上书。\n\n## 展开细节/);
   assert.doesNotMatch(result.text, /\[口述\]|\[画面OCR\]/);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
 
   job.analyses[video.id] = { transcript: { note: '无可用转写' }, ocr: { text: '合上书。' } };
-  const stubborn = new CollectionExtraction({ provider: { ...provider, async *generate() { yield '## 专业结论\n- **口述**：没有证据。'; } } });
+  const stubborn = new CollectionExtraction({ provider: { ...provider, async *generate() { yield details('**口述**：没有证据。'); } } });
   await assert.rejects(stubborn.run(job, document.nodes), /仍含无转写依据的口述标注/);
 });
 
@@ -616,7 +909,7 @@ test('a final evidence audit grounds numbered steps and chart groups across sect
     resources: { [video.id]: { asset: { path: '/video.mp4', audio: false } } },
     analyses: { [video.id]: { ocr: { text: '00:04 三步：先检查数据。交错练习。\n第二，读清字段规则。' }, vision: { text: '三组柱状图，标签难辨。第三步卡片不可辨。' } } } };
   const draft = ['## 专业结论', '第三步是清理数据。', '## 费曼解释', '分组标签属于第一组。', '## 给 AI 的指令', '先做第一关，再做第三关。',
-    '## 展开细节', '### 详情｜实操复刻步骤与避坑清单', '- 第三步清理数据。', '### 详情｜证据链与底层原理', '- 三组。',
+    '## 展开细节', '### 详情｜实操复刻步骤与避坑清单', '- 第三步清理数据。', '### 详情｜证据链与底层原理', '- 柱状图分三组。',
     '### 详情｜去口水话精简稿', '- 先检查数据，再清理。'].join('\n');
   const revised = draft.replaceAll('第三步是清理数据。', '先检查数据。').replace('分组标签属于第一组。', '柱状图分三组。交错练习是高效用方法。')
     .replace('先做第一关，再做第三关。', '第一关，安排一周后的自测。').replace('- 第三步清理数据。', '- **动作三** 检查数据。').replace('先检查数据，再清理。', '先检查数据。');
@@ -630,19 +923,40 @@ test('a final evidence audit grounds numbered steps and chart groups across sect
       yield JSON.stringify({ declaredSteps: 3, steps: [{ number: 1, quote: '先检查数据' }], stepGap: '原片第三步动作', groupGap: '', groupProof: [], unresolvedItems: ['交错练习（标签重叠，待确认组别）'], completeGroupProof: '' });
       return;
     }
+    if (isOpening(messages)) {
+      assert.match(messages[2].content, /换一组示例数据/);
+      assert.doesNotMatch(messages[2].content, /清理数据|第三关|动作三|一周后的自测/);
+      yield revised.split('## 展开细节')[0]; return;
+    }
     assert.match(messages[0].content, /独立审校员/);
     assert.match(messages[1].content, /标签难辨。第三步卡片不可辨/);
     assert.match(messages[2].content, /具体方法与各分组的完整对应关系/);
-    assert.match(messages[3].content, /第三步是清理数据/);
+    assert.match(messages[3].content, /第三步清理数据/);
     yield JSON.stringify({ practice: '换一组示例数据，检查字段是否齐全。', markdown: revised });
   } };
   const report = await new CollectionExtraction({ provider }).run(job, document.nodes);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.doesNotMatch(report.text, /清理数据|第三关|动作三|交错练习是高效用方法|一周后的自测/);
   assert.match(report.text, /原片第 1 步\*\* 先检查数据/);
   assert.equal(report.text.match(/原片第 3 步的具体动作（待核实）/g).length, 6);
   assert.equal(report.text.match(/具体方法与各分组的完整对应关系（待核实）/g).length, 4);
   assert.match(report.text, /## 给 AI 的指令\n[^\n]+原片第 3 步的具体动作（待核实）[^\n]+（补充建议） 换一组示例数据/);
+});
+
+test('chapter references, clock times and headings cannot replace a lecture exercise with OCR steps', async () => {
+  const { reviewContentEvidence } = require('../src/collection/evidence-review.cjs');
+  const { prepareReport } = require('../src/collection/report-markdown.cjs');
+  const source = '关键帧文字：\n视频时间约 4857.5 秒：6:26“你的民因得罪你”\n视频时间约 6573.5–6584.7、6595.9 秒：19：30 课程通知\n1、简介和写作背景\n2、大纲与内容';
+  const draft = '## 专业结论\n两种讲述角度。\n## 给 AI 的指令\n请带我比较两段文字。\n## 展开细节\n### 详情｜课程与案例\n- 先读背景，接着比较。';
+  const result = await reviewContentEvidence({ source, draft, validSources: () => true,
+    prepare: text => prepareReport(text, { visual: false, hasReadableText: true, sourceIds: new Set() }),
+    generate: async messages => {
+      if (messages.length === 2) return JSON.stringify({ declaredSteps: 0, steps: [] });
+      assert.deepEqual(JSON.parse(messages[2].content.split('\n')[1]).steps, []);
+      return JSON.stringify({ practice: '', markdown: draft });
+    } });
+  assert.match(result.text, /请带我比较两段文字/);
+  assert.doesNotMatch(result.text, /第 1 关|6:26|课程通知/);
 });
 
 test('a later readable frame resolves an earlier unclear step and fixes the action numbering', async () => {
@@ -742,7 +1056,7 @@ test('the production prompt carries timed evidence even when report prose omits 
     .map(block => block[block.type].rich_text.map(span => span.text.content).join('')).join('\n');
   assert.match(prompt, /素材 1[\s\S]*关键帧 1 @ 0\.000 秒[\s\S]*关键帧 2 @ 0\.500 秒[\s\S]*关键帧 3 @ 1\.000 秒/);
   assert.match(prompt, /右脚刚离地，逆光贴住左肩[\s\S]*左腿伸直/);
-  assert.match(prompt, /0\.5 秒：心率 189/);
+  assert.match(prompt, /〔约 00:00\.5〕 心率 189/);
   assert.match(prompt, /你已经拼尽全力了/);
   assert.match(prompt, /跑步动作素材/);
   assert.match(prompt, /首镜验收未通过时，停止扩展/);
@@ -755,14 +1069,14 @@ test('short articles keep the full 1A prompt in one Notion paragraph and repair 
   const engine = new CollectionExtraction({ webSources: { openCollection: () => assert.fail('short material must not search') }, provider: {
     config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
       calls++;
-      assert.match(messages[1].content, /由用户亲手学会.*每次只讲解和布置当前一关/s);
+      if (isOpening(messages)) assert.match(messages[1].content, /由用户亲手学会.*每次只讲解和布置当前一关/s);
       yield ['```markdown', '## 专业结论', '先学会核对表格。'.repeat(21), '## 费曼解释', '就像先确认尺子刻度，再用它比较结果。',
         '## 给 AI 的指令', '```text', instruction, '第二关只在第一关通过后解锁。', '```', '## 展开细节',
         '### 证据链与底层原理', '#### 先检查输入', '- 原文要求核对输入。', '```'].join('\n');
     }
   } });
   const result = await engine.run({ options: preferences(), document: doc, analyses: {} }, doc.nodes);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   assert.doesNotMatch(result.text, /```|####/);
   assert.match(result.text, /### 详情｜查看依据\n- \*\*先检查输入\*\*/);
   const blocks = renderDocument(doc, doc.nodes, {}, {}, [], result, 'result-first').blocks;
@@ -789,6 +1103,9 @@ test('only actionable long-content gaps search, and read sources are linked only
         assert.match(messages[1].content, /遮罩路径/);
         assert.doesNotMatch(messages[1].content, /不清晰的数字/);
         yield '[{"feature":"遮罩路径","query":"遮罩路径 官方文档","must_have_terms":["遮罩路径"]}]';
+      } else if (isOpening(messages)) {
+        assert.doesNotMatch(JSON.stringify(messages), /独立资料|<search_results>|\[S1\]/);
+        yield '## 专业结论\n原文讲解遮罩。';
       } else {
         const repair = messages.at(-1).content.includes('上一稿未按最终成稿格式输出');
         phases.push(repair ? 'repair' : 'final');

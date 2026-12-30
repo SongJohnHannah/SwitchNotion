@@ -648,7 +648,7 @@ test('selecting both creates two documents, shares media, and recovers the secon
   const finished = f.service.jobs.get(id);
   assert.equal(finished.status, 'completed');
   assert.equal(created.size, 2);
-  assert.equal(contentCalls, 1); assert.equal(styleCalls, 2);
+  assert.equal(contentCalls, 2); assert.equal(styleCalls, 2);
   assert.equal(neighborChecks, 1);
   assert.match(fs.readFileSync(path.join(finished.exportDirectory, '关键帧文字.md'), 'utf8'), /邻帧文字确认/);
   assert.deepEqual(f.calls.filter(call => ['download:video', 'transcript', 'vision', 'upload'].includes(call)).sort(), ['download:video', 'transcript', 'upload', 'vision']);
@@ -669,7 +669,7 @@ test('DeepSeek HTTP 500 preserves the collection and a retry finishes the summar
   const document = normalizeDocument({ title: '抖音视频', url: 'https://v.douyin.com/fixture/', nodes: [
     { kind: 'video', url: 'https://example.com/video.mp4' }
   ] });
-  const summary = '## 专业结论\n根据逐字稿生成的总结';
+  const summary = '## 专业结论\n根据逐字稿生成的总结\n\n## 展开细节\n### 详情｜课程与案例\n- 核对逐字稿。';
   const summaryFailures = [500, 500, 503];
   const provider = new ProviderRouter({ fetchImpl: async () => {
     if (summaryFailures.length) return new Response(null, { status: summaryFailures.shift() });
@@ -693,7 +693,7 @@ test('DeepSeek HTTP 500 preserves the collection and a retry finishes the summar
   assert.equal(job.status, 'completed');
   assert.equal(job.extraction.text, summary);
   assert.equal(job.page.id, pageId);
-  assert.equal(provider.requests, 4);
+  assert.equal(provider.requests, 5);
   assert.equal(calls.filter(call => call === 'download:video').length, 1);
   assert.equal(calls.filter(call => call === 'transcript').length, 1);
 });

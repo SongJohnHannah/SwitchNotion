@@ -4,6 +4,7 @@ const { NotionRouter } = require('../notion-routing.cjs');
 const { uuid } = require('../native-context.cjs');
 const { hash, destination, mediaKinds, recognitionResult, reportDetail, atomicJson } = require('./model.cjs');
 const { verificationTitle } = require('./report-markdown.cjs');
+const { recognitionForReading } = require('./ocr-text.cjs');
 const { matchesBlockContent } = require('../notion-blocks.cjs');
 const { canonical } = require('../notion-mutations.cjs');
 const analysisKeys = ['transcript', 'ocr', 'vision'];
@@ -170,7 +171,7 @@ function renderDocument(document, nodes, resources, analyses = {}, warnings = []
         const items = nodes.filter(node => recognitionResult(analyses[node.id], key));
         if (items.length && key !== 'transcript') target.push(...textBlocks({ kind: 'heading', text: title, level: 2 }));
         for (const node of items) {
-          const { text, note } = recognitionResult(analyses[node.id], key);
+          const { text, note } = recognitionForReading(recognitionResult(analyses[node.id], key), key);
           target.push(...textBlocks({ kind: 'heading', text: `素材 ${nodes.indexOf(node) + 1}${node.caption ? ' · ' + node.caption : ''}`, level: 3 }),
             ...textBlocks({ kind: 'paragraph', text: text || note || '没有识别结果。' }));
           if (text && note) target.push(paragraph(note));
@@ -186,7 +187,7 @@ function renderDocument(document, nodes, resources, analyses = {}, warnings = []
   for (const node of appendix) {
     const item = analyses[node.id]; result.push(...textBlocks({ kind: 'heading', text: `素材 ${nodes.indexOf(node) + 1}${node.caption ? ' · ' + node.caption : ''}`, level: 2 }));
     for (const [key, title] of [['transcript', '语音逐字稿'], ['ocr', '关键帧文字（mediaocr）'], ['vision', item.vision?.engine === 'local' ? '本地千问画面分析' : 'DeepSeek 画面分析']]) {
-      const evidence = recognitionResult(item, key);
+      const evidence = recognitionForReading(recognitionResult(item, key), key);
       if (!evidence) continue;
       const content = textBlocks({ kind: 'paragraph', text: evidence.text || evidence.note || '没有识别结果。' });
       if (evidence.text && evidence.note) content.push(paragraph(evidence.note));
@@ -757,9 +758,11 @@ class CollectionNotion {
         if (!items.length) continue;
         const title = analysisAnchor ? '补全的识别结果（此前未完成项以本次记录为准）' : '补全的逐字稿与识别结果（此前未完成项以本次记录为准）';
         const done = job.analysisBatches[key] ||= [];
-        const makeGroups = format => {
+        const makeGroups = saved => {
+          const format = saved.layout ?? saved;
           const foldTranscript = format === 'transcript-toggle' || format === 'inline-transcripts';
           const content = [paragraph(title), ...items.flatMap(({ key, title, evidence, number }) => {
+            if (saved.compactOcr) evidence = recognitionForReading(evidence, key);
             const body = textBlocks({ kind: 'paragraph', text: evidence.text || evidence.note });
             if ((key === 'ocr' || foldTranscript && key === 'transcript') && evidence.text && evidence.note) body.push(paragraph(evidence.note));
             if (format === 'inline-transcripts' && key === 'transcript') return collapsedBlocks(`语音逐字稿 · 素材 ${number}`, body);
@@ -771,10 +774,14 @@ class CollectionNotion {
         if (job.analysisFormats[key] == null) {
           const legacy = !!anchor && !done.some(Boolean);
           let format = legacy;
-          if (!done.some(Boolean) && !anchor && items.some(item => item.key === 'transcript')) {
+          const transcript = !anchor && items.some(item => item.key === 'transcript');
+          const compactOcr = items.some(item => item.key === 'ocr');
+          // Resume a prior append with its original bytes, including the old OCR labels.
+          if (!done.some(Boolean) && (transcript || compactOcr)) {
             const [previous] = makeGroups(legacy);
             if (!this.appendRecords(job).some(({ record }) => sameAppend(record, previous, anchor))) {
-              format = items === transcripts ? 'transcript-toggle' : 'inline-transcripts';
+              if (transcript) format = items === transcripts ? 'transcript-toggle' : 'inline-transcripts';
+              if (compactOcr) format = { layout: format, compactOcr };
             }
           }
           job.analysisFormats[key] = format;

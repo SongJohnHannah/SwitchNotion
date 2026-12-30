@@ -1,5 +1,6 @@
 const { evidenceLedger, evidenceReview } = require('./summary-templates.cjs');
 const { evidenceTitle, verificationTitle } = require('./report-markdown.cjs');
+const { videoTimePrefix } = require('./ocr-text.cjs');
 
 const headings = /^##[ \t]+.+$|^###[ \t]+详情[ \t]*[｜|].+$/gm;
 const stepHeadings = new Set(['专业结论', '费曼解释', '给 AI 的指令', '实操复刻步骤与避坑清单', '证据链与底层原理', '去口水话精简稿']);
@@ -34,7 +35,9 @@ function explicitOcrSteps(sourceParts) {
   for (let i = 1; i < sourceParts.length; i += 2) {
     if (!['关键帧文字', '邻帧位置核对'].includes(sourceParts[i])) continue;
     for (const line of sourceParts[i + 1].split(/\r?\n/)) {
-      const text = line.trim().replace(/^视频时间(?:约)?\s*\d+(?:\.\d+)?\s*秒(?:（[^）]*）)?[：:]\s*/u, '');
+      const text = line.trim().replace(videoTimePrefix, '');
+      // Chapter/verse references and clock times are not numbered actions.
+      if (/^\d+\s*[:：]\s*\d/u.test(text)) continue;
       const total = text.match(/^(?:共)?([一二三四五六七八九十\d]+)\s*步$/u);
       if (total) totals.add(stepNumber(total[1]));
       const item = text.match(/^(?:第\s*([一二三四五六七八九十\d]+)(?:\s*步)?|([1-9]\d?))\s*[、，,:：]\s*(\S.{3,110})$/u);
@@ -78,7 +81,12 @@ function parseLedger(value, source, checkGroups, chartProof) {
   const explicit = explicitOcrSteps(sourceParts);
   const declaredSteps = result.declaredSteps || (explicit.total > 0 && explicit.total <= 50 ? explicit.total : 0);
   const steps = new Map(confirmed.map(step => [step.number, step]));
-  for (const [number, step] of explicit.steps) if (number > 0 && number <= (declaredSteps || 50)) steps.set(number, step);
+  for (const [number, step] of explicit.steps) {
+    if (number <= 0 || number > (declaredSteps || 50)) continue;
+    if (!declaredSteps && !/^第\s*[一二三四五六七八九十\d]+\s*步/u.test(step.quote)) continue;
+    const confirmedStep = steps.get(number);
+    if (!confirmedStep || canon(step.quote).includes(canon(confirmedStep.quote))) steps.set(number, step);
+  }
   const missing = Array.from({ length: declaredSteps }, (_, i) => i + 1).filter(number => !steps.has(number));
   const stepGap = declaredSteps ? (missing.length ? `原片第 ${missing.join('、')} 步的具体动作` : '') : result.stepGap.trim() || (unconfirmedSteps ? '原片步骤编号与具体动作' : '');
   if (chartProof) return { ...result, declaredSteps, steps: [...steps.values()].sort((a, b) => a.number - b.number), stepGap, groupGap: '',
@@ -139,6 +147,8 @@ function renderReview(markdown, { stepGap, groupGap, steps, groupProof, unresolv
     if ((stepGap || steps.length) && title === '实操复刻步骤与避坑清单') {
       const numbered = steps.map(({ number, quote, label }) => `- **原片第 ${number} 步** ${quote}${label ? ` [${label}]` : ''}`);
       body = insertEvidencePoints(body.split('\n').filter(line => !numberedListItem.test(line)).join('\n'), numbered);
+      if (markdown.startsWith('## 展开细节') && practice && !body.includes(practice))
+        body += '\n- **迁移练习** [补充建议] ' + practice;
     }
     if ((stepGap || steps.length) && containsUnsupportedOrdinal(body, steps, declaredSteps)) return '';
     if (groupGap && hasChart) body = removeUnprovedGroups(body, groupProof, unresolvedItems);
@@ -184,7 +194,13 @@ async function reviewContentEvidence({ source, groundingSource = source, draft, 
     const checked = renderReview(revised.text, ledger, review.practice.trim(), chartProof);
     if (!checked) return null;
     const report = prepare(checked);
-    return report.valid && validSources(report.text) ? report : null;
+    if (!report.valid || !validSources(report.text)) return null;
+    // Only carry safeguards that survived in the checked detail sections.
+    const constraints = { ...ledger, steps: ledger.steps.filter(step => report.detailText.includes(step.quote)),
+      practice: report.detailText.includes(review.practice) ? review.practice : '',
+      stepGap: report.detailText.includes(ledger.stepGap) ? ledger.stepGap : '',
+      groupGap: report.detailText.includes(ledger.groupGap) ? ledger.groupGap : '' };
+    return { ...report, constraints };
   };
   const first = await generate(messages);
   const result = accept(first) || accept(await generate([...messages, { role: 'assistant', content: first },
@@ -193,4 +209,4 @@ async function reviewContentEvidence({ source, groundingSource = source, draft, 
   return result;
 }
 
-module.exports = { needsEvidenceReview, reviewContentEvidence };
+module.exports = { needsEvidenceReview, reviewContentEvidence, renderReview };

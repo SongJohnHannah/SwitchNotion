@@ -10,6 +10,17 @@ const { CollectionNotion, renderDocument, batches, textBlocks } = require('../sr
 const { normalizeDocument, preferences } = require('../src/collection/model.cjs');
 const blockText = block => block?.[block.type]?.rich_text?.map(span => span.text.content).join('');
 
+test('the integrity notice keeps its original recognition errors even when the report uses a corrected title', () => {
+  const warning = '素材 1 处理未完成：视频时间约 6584.7 秒，《猎王记》字幕未识别完整。';
+  const report = { name: '内容理解', text: '## 专业结论\n比较《列王纪》与《历代志》。' };
+  for (const layout of [undefined, 'result-first']) {
+    const { blocks } = renderDocument({ url: 'https://example.com' }, [], {}, {}, [warning], report, layout);
+    const texts = blocks.map(blockText);
+    assert.ok(texts.includes('比较《列王纪》与《历代志》。'));
+    assert.equal(texts[texts.indexOf('完整性说明') + 1], warning);
+  }
+});
+
 test('a large video guide uploads below one toggle and resumes a lost child receipt without duplication', async () => {
   const client = new CollectionNotion(), page = randomUUID(), children = new Map([[page, []]]);
   const rows = Array.from({ length: 190 }, (_, i) => '片段 ' + i + ' ' + '画面'.repeat(660));
@@ -422,6 +433,28 @@ test('a late summary and vision result are inserted above the original transcrip
   assert.ok(order.findIndex(block => block.type === 'toggle') < intro);
   assert.equal(blockText(order.at(-1)), '语音逐字稿');
   assert.equal(blockText(order.at(-1).toggle.children.at(-1)), '原始逐字稿');
+});
+
+test('late OCR uses compact times once and resumes older batches with their original labels', async () => {
+  for (const legacy of [false, true]) {
+    const client = new CollectionNotion(), node = { id: 'v', kind: 'video' };
+    const raw = '【精扫画面文字】\n视频时间约 3601.2 秒：核对截图';
+    const job = { id: randomUUID(), options: preferences(), page: { id: randomUUID() }, sourceSlots: {}, resources: {},
+      analyses: { v: { ocr: { text: raw, dense: true } } }, written: [[randomUUID()]], writeAnchors: { analysis: 0 } };
+    const { hash } = require('../src/collection/model.cjs');
+    if (legacy) job.analysisFormats = { [hash(JSON.stringify(job.analyses))]: true };
+    const appended = [];
+    client.connect = async () => ({ session: { execute: async (name, args) => {
+      if (name === 'read_block_children') return { results: [] };
+      assert.equal(name, 'append_blocks');
+      appended.push(...args.blocks);
+      return { verified: true, created_block_ids: [randomUUID()] };
+    } } });
+    await client.repair(job, [node], { slots: {} }, () => {});
+    await client.repair(job, [node], { slots: {} }, () => {});
+    assert.equal(appended.length, 1);
+    assert.equal(blockText(appended[0].toggle.children.at(-1)), legacy ? raw : '〔约 01:00:01.2〕 核对截图');
+  }
 });
 
 test('a transcript completed after page creation is folded in either layout and is only appended once', async () => {

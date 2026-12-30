@@ -10,6 +10,45 @@ function formatTimeline(entries) {
   }).join('\n');
 }
 
+// Keep the seconds-based evidence for frame lookup, model input and retry hashes.
+// Only convert labels in the reader-facing copy.
+function playbackTime(value) {
+  const [whole, fraction] = value.split('.');
+  const seconds = Number(whole);
+  if (!Number.isSafeInteger(seconds)) return value;
+  const pad = n => String(n).padStart(2, '0');
+  const hours = Math.floor(seconds / 3600);
+  return (hours ? pad(hours) + ':' : '') + pad(Math.floor(seconds / 60) % 60) + ':' + pad(seconds % 60) +
+    (Number(fraction) ? '.' + fraction : '');
+}
+
+const videoTime = /视频时间(约)?[ \t]*(\d+(?:\.\d+)?(?:[ \t]*[、–—~-][ \t]*\d+(?:\.\d+)?)*)[ \t]*秒/gu;
+const videoTimePrefix = new RegExp('^(' + videoTime.source + ')(?<annotation>（[^）]*）)?[：:][ \\t]*', 'u');
+
+function formatVideoTimes(text) {
+  return text.replace(videoTime,
+    (_, approx, times) => (approx ? '约 ' : '') + times.replace(/\d+(?:\.\d+)?/g, playbackTime));
+}
+
+function readableOcrText(text) {
+  let previous;
+  return text.replace(/^【(?:精扫画面文字|关键帧文字)】\r?\n/u, '').split(/\r?\n/).map(line => {
+    const match = line.match(videoTimePrefix);
+    if (!match) { previous = undefined; return line; }
+    const label = formatVideoTimes(match[1]) + (match.groups.annotation || '');
+    const prefix = label === previous ? '　' : '〔' + label + '〕 ';
+    previous = label;
+    return prefix + line.slice(match[0].length);
+  }).join('\n');
+}
+
+function recognitionForReading(evidence, key) {
+  if (key !== 'ocr' || !evidence) return evidence;
+  const note = evidence.note?.replace(/^本机精扫 (\d+) 张，采样间隔约 ([\d.]+) 秒。同文合并并保留各采样时间段，英文按邻帧可读文字校对。不确定的数值保留原读法。/u,
+    '精扫 $1 帧，约每 $2 秒取样。');
+  return { ...evidence, text: evidence.text && readableOcrText(evidence.text), note };
+}
+
 function addObservation(entry, index, time) {
   const last = entry.spans.at(-1);
   if (last?.index === index) return;
@@ -102,4 +141,4 @@ function organizeOcr(frames, texts, interval) {
   return { raw: formatTimeline(raw), cleaned: formatTimeline([...readings.values()]) };
 }
 
-module.exports = { organizeOcr };
+module.exports = { organizeOcr, videoTimePrefix, formatVideoTimes, readableOcrText, recognitionForReading };

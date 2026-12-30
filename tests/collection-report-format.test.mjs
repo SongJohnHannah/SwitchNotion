@@ -21,7 +21,7 @@ test('an X article uses its own heading, deep content understanding and ordered 
     yield '## 专业结论\n变化迅速。\n## 费曼解释\n比较时先选起点。\n## 展开细节\n先看两个主题。\n### 主题一：加速感与时间基准\n先核对时间基准。\n### 详情｜主题二：速度\n再看变化。';
   } };
   const report = await new CollectionExtraction({ provider }).run({ document, analyses: {}, options: preferences() }, document.nodes);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   assert.match(report.name, /内容理解/);
   assert.match(report.text, /先看两个主题。/);
   const toggles = extractionBlocks(report).filter(b => b.toggle).map(b => b.toggle);
@@ -56,6 +56,10 @@ test('format retry locates an unverified item and keeps it with original evidenc
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
     if (messages[0].content.includes('只输出证据笔记')) { yield '- [正文] 软件操作。 [实操缺口待核实：遮罩路径]'; return; }
     if (messages[0].content.includes('公开搜索词')) { yield '[{"feature":"遮罩路径","query":"遮罩路径 官方文档","must_have_terms":["遮罩路径"]}]'; return; }
+    if (messages[0].content.includes('生成首屏')) {
+      assert.doesNotMatch(messages[2].content, /文档确认了遮罩路径/);
+      yield '## 专业结论\n原文介绍软件操作。'; return;
+    }
     finalCalls++;
     if (finalCalls === 1) { yield invalid; return; }
     assert.match(messages.at(-1).content, /工具安装方式/);
@@ -86,7 +90,7 @@ test('recognizable titles are reordered, folded and merged without rewriting the
   ].join('\n');
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate() { finalCalls++; yield draft; } };
   const report = await new CollectionExtraction({ provider }).run({ document, options: preferences(), analyses: {} }, document.nodes);
-  assert.equal(finalCalls, 1);
+  assert.equal(finalCalls, 2);
   assert.deepEqual(report.text.match(/^#{2,3} .+$/gm), [
     '## 专业结论', '## 费曼解释', '## 展开细节', '### 详情｜实操复刻步骤与避坑清单', '### 详情｜去口水话精简稿', '### 详情｜查看依据',
   ]);
@@ -104,6 +108,7 @@ test('a long video whose draft and repair both fail format validation finishes f
   const updates = [];
   const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
     if (messages[0].content.includes('只输出证据笔记')) { noteCalls++; yield `- 分片 ${noteCalls}：原文要求先核对输入。`; return; }
+    if (messages[0].content.includes('生成首屏')) { yield '## 专业结论\n原文介绍软件操作。'; return; }
     finalCalls++;
     assert.match(messages.map(({ content }) => content).join('\n'), /分片 1：原文要求先核对输入。/);
     if (finalCalls === 1) { yield '## 不符合模板的首屏\n原文要求先核对输入。'; return; }
@@ -129,7 +134,7 @@ test('a short article accepts unambiguous formatted template headings without a 
   } };
   const job = { document, options: preferences(), analyses: {} };
   const report = await new CollectionExtraction({ provider }).run(job, document.nodes);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   assert.match(report.text, /^## 专业结论\n作者只发表了简短观点。/);
   assert.match(report.text, /### 详情｜查看依据[\s\S]*读者补充了背景。/);
 });

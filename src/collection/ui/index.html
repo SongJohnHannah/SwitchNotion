@@ -45,7 +45,7 @@
         <div class="section-heading"><div><h2>本次处理选项</h2><p>按需要开启处理，下一次收集即可使用。</p></div></div>
         <div class="options-grid">
           <div class="option-card transcript-card">
-            <label><strong>生成语音逐字稿</strong><input id="transcribe" type="checkbox" checked></label>
+            <label><span><strong>生成语音逐字稿</strong><small>随笔记自动保存到 Notion，原文折叠显示</small></span><input id="transcribe" type="checkbox" checked></label>
             <fieldset id="transcription-engine" aria-label="语音识别方式" disabled>
               <label><input type="radio" name="transcription-engine" value="local" checked>本地模型</label>
               <label title="转写时将音频发送至 DeepSeek"><input type="radio" name="transcription-engine" value="deepseek">DeepSeek API</label>
@@ -54,7 +54,7 @@
           <label class="option-card"><span><strong>图片与画面识别</strong><small>使用 DeepSeek 分析图片及视频关键帧</small></span><input id="vision" type="checkbox" checked></label>
           <label class="option-card"><span><strong>本地千问识别视频</strong><small>使用本机千问 3.8 27B VL（IQ3_S）分析视频关键帧，文字由本机 mediaocr 提取，画面不上传</small></span><input id="vision-local" type="checkbox"></label>
           <label class="option-card"><span><strong>压缩视频</strong><small>减小文件体积，保留完整时长</small></span><input id="compress" type="checkbox" checked></label>
-          <label class="option-card"><span><strong>精扫画面文字</strong><small>用本机 OCR 加密取样，识别教程字卡、字幕和界面小字</small></span><input id="dense-ocr" type="checkbox" checked></label>
+          <label class="option-card"><span><strong>精扫画面文字</strong><small>本机 OCR 识别并合并重复文字。做内容理解时，AI 会逐行核查，再逐段查漏，增加用时和用量。</small></span><input id="dense-ocr" type="checkbox" checked></label>
         </div>
         <div class="setting-group"><h3>画面文字识别速度</h3><div class="options-grid">
           <label>mediaocr 实例<select id="ocr-workers"><option value="1">1 个实例</option><option value="2">2 个实例 · 分图并行</option><option value="3">3 个实例 · 分图并行</option><option value="4">4 个实例 · 分图并行</option></select></label>
