@@ -49,6 +49,8 @@ jobs:
         run: |
           node -e "require('node:fs').mkdirSync('.notion-switch', {recursive:true})"
           node --test --test-name-pattern="workspace DOM|SPA restore|hidden Quick|early content|changing desktop window|Mac window scheduling|upgrading the cache key" tests/restore-priority.test.mjs tests/runtime-update.test.mjs tests/macos-adapter-update.test.mjs
+      - name: Verify restore repair with simulated Flash and GitHub
+        run: node --test tests/restore-budget.test.mjs tests/update-restore-repair.test.mjs
       - name: Build ZIP and checksum
         shell: pwsh
         env:

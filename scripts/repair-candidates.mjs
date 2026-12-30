@@ -138,6 +138,10 @@ export function prepareEdits(work, edits) {
     if (entry.patched.slice(start, end) !== original) throw Error('Source changed');
     entry.patched = entry.patched.slice(0, start) + text + entry.patched.slice(end);
   }
-  for (const { patched } of files.values()) parser.parse(patched, { ecmaVersion: 2024, sourceType: 'module' });
+  for (const [file, { patched }] of files) {
+    // Electron loads the desktop entry as CommonJS, including its early return.
+    const hook = file === 'src/desktop-hook.cjs';
+    parser.parse(patched, { ecmaVersion: 2024, sourceType: hook ? 'script' : 'module', allowReturnOutsideFunction: hook });
+  }
   return files;
 }

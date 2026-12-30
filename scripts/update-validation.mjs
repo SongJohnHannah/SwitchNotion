@@ -315,9 +315,10 @@ async function validateWorkspace(root, report, check, only) {
 export function measureSpeed(report, sample) {
   const timing = sample?.launchTiming, detail = speedResult(timing);
   if (typeof detail !== 'string' || !timing.fromLauncher) return detail;
-  const slow = timing.windowMs > 5000 || timing.pageMs > 8000 || timing.restoreMs > 1500;
+  const symptoms = { window: timing.windowMs > 5000, page: timing.pageMs > 8000, wake: timing.restoreMs > 1500 };
+  const slow = Object.values(symptoms).some(Boolean);
   if (report.speedSample?.pid !== sample.pid) {
-    report.speedSample = { pid: sample.pid, slow: slow ? (report.speedSample?.slow || 0) + 1 : 0 };
+    report.speedSample = { pid: sample.pid, ...symptoms, slow: slow ? (report.speedSample?.slow || 0) + 1 : 0 };
   }
   if (!slow) return detail;
   return report.speedSample.slow >= 2 ? fail(detail + ' · 连续两次启动偏慢') :

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { restoreTest } from './restore-repair.mjs';
 import checklist from '../src/update-checklist.cjs';
 import { gpuTests, runChecks, updateConcurrency } from './update-platform.mjs';
 
@@ -44,8 +45,8 @@ export async function prepareTestAssets(project, fetchImpl = fetch, timeout = 20
 }
 
 export async function runProjectTests({ project, root, timeoutMs = 3600000, perTestMs = 900000, spawnImpl = spawn, onGroup,
-  concurrency = updateConcurrency(), groupIds, retryFiles, quotaOnly = false } = {}) {
-  const files = testFiles(project).filter(name => !quotaOnly || path.basename(name) === 'quota-recovery.test.mjs');
+  concurrency = updateConcurrency(), groupIds, retryFiles, quotaOnly = false, restoreOnly = false } = {}) {
+  const files = testFiles(project).filter(name => quotaOnly ? path.basename(name) === 'quota-recovery.test.mjs' : !restoreOnly || restoreTest(path.basename(name)));
   if (!files.length) return { ok: false, missing: true };
   fs.mkdirSync(root, { recursive: true });
   const log = path.join(root, 'client-update-tests.log');
@@ -64,7 +65,7 @@ export async function runProjectTests({ project, root, timeoutMs = 3600000, perT
   let ok = true, lastCode = 0, timedOut = false;
   try {
     if (groupIds) fs.writeSync(descriptor, '\n复测 · ' + new Date().toISOString() + '\n');
-    if (onGroup && !quotaOnly) {
+    if (onGroup && !quotaOnly && !restoreOnly) {
       const missing = await prepareTestAssets(project, fetch, Math.max(1, Math.min(20000, deadline - Date.now())));
       if (missing.length) fs.writeSync(descriptor, '未取得已核对的公开脚本样本 · ' + missing.join('、') + '\n');
     }

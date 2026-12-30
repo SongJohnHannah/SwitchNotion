@@ -6,6 +6,7 @@ import clients from '../src/client-update.cjs';
 import checklist from '../src/update-checklist.cjs';
 import { runProjectTests, testFiles } from './client-tests.mjs';
 import { updateMeter } from './update-cost.mjs';
+import { restoreChoices, restoreContext } from './restore-repair.mjs';
 import { repairScope } from './repair-scope.mjs';
 import { repairChoices, decodeEdits, prepareEdits } from './repair-candidates.mjs';
 
@@ -21,7 +22,7 @@ function centerKey(root) {
   } catch {}
 }
 
-export async function selectEdit({ root, meter, choices, groups, reasons = [], fetchImpl = fetch }) {
+export async function selectEdit({ root, meter, choices, groups, reasons = [], restore, fetchImpl = fetch }) {
   const key = centerKey(root);
   if (!key) return { message: '请先在配置中心保存 DeepSeek 密钥。' };
   const snippets = [], entries = choices.map(({ file, line, context, kind, original, values }, id) => {
@@ -29,7 +30,7 @@ export async function selectEdit({ root, meter, choices, groups, reasons = [], f
     if (snippet < 0) snippet = snippets.push({ file, context }) - 1;
     return { id, snippet, line, kind, original, values };
   });
-  const input = JSON.stringify({ groups, reasons, snippets, choices: entries });
+  const input = JSON.stringify({ groups, reasons, restore, snippets, choices: entries });
   if (input.includes(key)) return { message: '检测到敏感字段，未发送。' };
   const record = meter.begin('deepseek-flash');
   const response = await fetchImpl('https://api.deepseek.com/chat/completions', {
@@ -63,7 +64,7 @@ const diagnosticGroups = {
   web: ['network'], 'selection-popup': ['editor', 'other'], recording: ['meeting'],
   python: ['speech'], transcriber: ['speech'], cpu: ['speech'], gpu: ['speech'],
   browser: ['collection'], electron: ['collection'], ocr: ['files', 'collection'],
-  ai: ['chat'], page: ['workspace'], speed: ['desktop', 'updates', 'other']
+  ai: ['chat'], page: ['workspace'], speed: ['desktop', 'updates', 'other', 'network']
 };
 export function testGroups(project, report, phase) {
   if (phase === 'quota') return new Set(['other']);
@@ -96,12 +97,14 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
     await client.run(['worktree', 'add', '--quiet', '--detach', work, head], 120000);
     added = true;
     fs.mkdirSync(path.join(work, '.notion-switch'), { recursive: true });
-    const verify = async (groupIds, quotaOnly = false) => {
+    const speedOnly = phase === 'diagnostics' && report.rows.some(r => r.id === 'speed' && r.auto === 'failed') &&
+      !report.rows.some(r => r.id !== 'speed' && r.auto === 'failed');
+    const verify = async (groupIds, quotaOnly = false, restoreOnly = false) => {
       const states = new Map();
-      const tests = await run({ project: work, root: state, groupIds, quotaOnly, onGroup(id, row) { states.set(id, row); } });
+      const tests = await run({ project: work, root: state, groupIds, quotaOnly, restoreOnly, onGroup(id, row) { states.set(id, row); } });
       return { tests, states, failures: [...states].filter(([, row]) => row.auto === 'failed').map(([id]) => id) };
     };
-    const baseline = await verify(ids, phase === 'quota');
+    const baseline = await verify(ids, phase === 'quota', speedOnly);
     if (!baseline.failures.length || baseline.tests.timedOut) return { message: '未能在隔离测试中稳定复现，保留检查结果。' };
     const log = fs.readFileSync(baseline.tests.log, 'utf8');
     // Only committed files from the clean detached checkout can be transmitted.
@@ -111,16 +114,26 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
     if (phase === 'quota') {
       for (const file of files.keys()) if (!['src/quota-chat-preload.cjs', 'src/selection-chat.cjs'].includes(file)) files.delete(file);
     }
-    const choices = repairChoices(scope.inputs, files);
+    const restore = restoreContext(report, baseline, phase, log);
+    const known = restore ? restoreChoices(scope.inputs, log) : [];
+    // Timing alone cannot authorize changing arbitrary timers. For a standalone
+    // slowdown only the measured restore policy can be repaired.
+    const onlyBudget = known.length && baseline.failures.every(id => {
+      const failed = baseline.states.get(id)?.failedFiles;
+      return failed?.length && failed.every(file => file === 'restore-budget.test.mjs');
+    });
+    if (restore) for (const file of ['src/launch-timing.cjs', 'src/asset-cache.cjs', 'src/desktop-hook.cjs']) files.delete(file);
+    const choices = speedOnly || onlyBudget ? known : [...known, ...repairChoices(scope.inputs, files)].slice(0, 24);
     if (!choices.length) return { message: '已追踪 ' + files.size + ' 个关联模块，未找到允许自动改写的操作。' };
     const groups = baseline.failures.sort();
     const signature = digest(JSON.stringify([process.platform, groups, reasons.sort(),
+      ...(restore ? [restore.revision] : []),
       groups.map(id => [...(baseline.states.get(id)?.failedFiles || [])].sort()),
       choices.map(c => digest(JSON.stringify(c))).sort()]));
     const history = Array.isArray(report.repairHistory) ? report.repairHistory : [];
     if (history.includes(signature)) return { message: '同一故障已分析过，本次未重复调用 DeepSeek。' };
     client.save('testing', 'DeepSeek Flash 正在合并分析可复现的失败项…', plan, 92);
-    const result = await select({ root, meter, choices, groups, reasons });
+    const result = await select({ root, meter, choices, groups, reasons, restore });
     if (!result.plans) return result;
     // Retain only a digest, never source, prompts, responses or credentials.
     report.repairHistory = [...history, signature].slice(-24);
@@ -133,6 +146,7 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
       for (const { target, patched } of batch.values()) fs.writeFileSync(target, patched);
       client.save('testing', '正在验证 ' + paths.length + ' 个文件的 ' + edits.length + ' 处修复及关联功能…', plan, 94);
       const affected = new Set(ids);
+      if (edits.some(edit => known.includes(edit.choice))) for (const id of diagnosticGroups.speed) affected.add(id);
       const consumers = scope.affected(paths);
       for (const group of checklist.testGroups(testFiles(work))) {
         if (group.files.some(test => consumers.has(test.split(path.sep).join('/')))) affected.add(group.id);
@@ -149,7 +163,7 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
       await git.run(['add', '--', ...paths]);
       await git.run(['diff', '--cached', '--check']);
       const tree = await git.run(['write-tree']);
-      await git.run(['commit', '-m', 'fix: repair verified ' + baseline.failures.join(', ') + ' failure'], 120000);
+      await git.run(['commit', '-m', 'fix: repair verified ' + baseline.failures.join(', ') + ' failure'], 300000);
       const sha = await git.run(['rev-parse', 'HEAD']);
       if (!/^[a-f0-9]{40}$/.test(sha) || await git.run(['rev-parse', 'HEAD^']) !== head ||
           await git.run(['rev-parse', 'HEAD^{tree}']) !== tree || await git.run(['diff', '--name-only', head, sha]) !== expected) throw Error();
@@ -167,6 +181,13 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
       for (const [id, row] of after.states) {
         const previous = report.rows.find(item => item.id === id);
         if (previous) checklist.recordResult(previous, row);
+      }
+      if (edits.some(edit => known.includes(edit.choice))) {
+        // Offline checks verify the code path. Keep live performance unverified
+        // until a fresh launch is measured by the update button.
+        const speed = report.rows.find(row => row.id === 'speed');
+        if (speed) checklist.recordResult(speed, { auto: 'partial', detail: '恢复策略已通过隔离测试，下次启动后点击更新复测实际耗时。' });
+        report.speedSample = { pid: report.speedSample?.pid, slow: 0 };
       }
       report.target = sha;
       checklist.saveChecklist(reportRoot, report);
