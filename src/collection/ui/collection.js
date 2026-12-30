@@ -290,7 +290,11 @@ function renderTasks(cards = taskCards()) {
     }
     if (job.classification) card.append(element('div', 'task-meta', '总结类型：' + job.classification.title));
     const actions = element('div', 'task-actions');
-    if (job.preview) actions.append(button(['awaiting_selection', 'needs_login'].includes(job.status) ? '选择内容' : '查看内容', () => { selectedJob = job.id; renderSelection(job); }));
+    if (job.preview && ['awaiting_selection', 'needs_login'].includes(job.status)) {
+      actions.append(button('选择内容', () => { selectedJob = job.id; renderSelection(job); }));
+    } else if (job.preview || (job.options?.keepLocal && job.status === 'completed')) {
+      actions.append(button('打开缓存目录', () => request('open-local', { id: job.id })));
+    }
     if (job.pages?.length) actions.append(...reportLinks(job));
     else if (job.page) actions.append(button('打开 Notion ↗', () => request('open-page', { id: job.id })));
     if (job.status === 'completed' && job.options && !job.local) actions.append(button('重新收集为新记录', async () => { await request('create', { input: job.url, options: { ...readOptions(), extraction: job.options.extraction, vision: job.options.vision }, force: true }); await refresh(); }));
@@ -310,7 +314,6 @@ function renderTasks(cards = taskCards()) {
       remove.title = '删除本机任务及相关文件，保留已保存的 Notion 页面和原始本地文件'; actions.append(remove);
     }
     if (job.options) actions.append(button(job.local ? '打开文件位置' : '打开原文／登录', () => request('open-source', { id: job.id })));
-    if (job.options?.keepLocal && job.status === 'completed') actions.append(button('本地副本', () => request('open-local', { id: job.id })));
     card.append(actions); root.append(card);
   }
 }

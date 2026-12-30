@@ -1075,6 +1075,7 @@ test('vision-stage OCR recovers an initial OCR failure and is exported separatel
   await idle(f.service);
   const job = f.service.jobs.get(id), video = f.document.nodes.find(node => node.kind === 'video');
   assert.equal(job.status, 'completed');
+  assert.equal(f.service.localDirectory(id), job.exportDirectory);
   assert.deepEqual(job.analyses[video.id].ocr, recovered);
   assert.match(fs.readFileSync(path.join(job.exportDirectory, '关键帧文字.md'), 'utf8'), /补做字幕/);
 });
@@ -1084,6 +1085,7 @@ test('a resumed task uses the currently configured vision engine', async t => {
   const result = await f.service.create({ input: 'https://example.com/article', options: { visionEngine: 'local', vision: true, transcribe: false } }); await idle(f.service);
   const id = result.jobs[0].id, job = f.service.jobs.get(id);
   assert.equal(job.status, 'partial'); assert.deepEqual(engines, ['local']);
+  assert.equal(f.service.localDirectory(id), path.join(f.service.location(job), 'working'));
   f.service.settings = preferences({ visionEngine: 'deepseek' }, f.service.settings);
   f.service.retry(id); await idle(f.service);
   assert.ok(engines.includes('deepseek')); assert.equal(job.options.visionEngine, 'deepseek');
@@ -1101,4 +1103,8 @@ test('completed tasks delete working files when local copies are not kept', asyn
   const job = f.service.jobs.get(result.jobs[0].id);
   assert.equal(job.status, 'completed');
   assert.equal(fs.existsSync(path.join(f.service.location(job), 'working')), false);
+  assert.equal(f.service.localDirectory(job.id), f.service.location(job));
+  f.service.forgetCompleted(job);
+  assert.equal(f.service.localDirectory(job.id), null);
+  assert.equal(f.service.localDirectory(randomUUID()), null);
 });

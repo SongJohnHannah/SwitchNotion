@@ -83,7 +83,11 @@ function setupCollection({ root, speech, webSources, createWindow, openSettings,
         }
         if (action === 'open-destination') { const target = destination(input.target); if (!target) throw Error('请选择保存位置。'); await service.notion.verifyTarget(target, AbortSignal.timeout(45000)); await shell.openExternal('https://www.notion.so/' + target.id.replaceAll('-', '')); }
         if (action === 'open-source') { if (!job) throw Error('任务不存在。'); if (job.localSource?.path) { const { checkLocal } = require('./local-media.cjs'); checkLocal(job.localSource); shell.showItemInFolder(job.localSource.path); return { ok: true, result: {} }; } return { ok: true, result: await service.browser.login(job.url, AbortSignal.timeout(60000)) }; }
-        if (action === 'open-local') { if (!job?.exportDirectory) throw Error('此任务没有保留本地副本。'); const error = await shell.openPath(job.exportDirectory); if (error) throw Error('无法打开本地目录。'); }
+        if (action === 'open-local') {
+          const directory = service.localDirectory(input.id);
+          if (!directory) return { ok: false, error: '此任务的本地缓存目录不存在或已清理。' };
+          if (await shell.openPath(directory)) return { ok: false, error: '无法打开本地缓存目录，请检查目录权限。' };
+        }
         return { ok: true, result: {} };
       }
       const result = await service.request(action, input);

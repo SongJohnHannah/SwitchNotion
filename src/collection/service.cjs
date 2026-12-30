@@ -99,6 +99,17 @@ class CollectionService extends EventEmitter {
     for (const candidate of [this.directory, path.dirname(dir), dir]) if (fs.lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('收集任务目录不能使用目录链接。');
     return dir;
   }
+  localDirectory(id) {
+    const job = this.jobs.get(id);
+    if (!job) return null;
+    const exported = ownedExport(job);
+    if (exported) return exported;
+    const directory = this.location(job);
+    const working = path.join(directory, 'working');
+    if (fs.lstatSync(working, { throwIfNoEntry: false })?.isDirectory()) return working;
+    // Text-only tasks and retained history can have just the cached job.json.
+    return fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() ? directory : null;
+  }
   save(job) {
     job.updatedAt = new Date().toISOString();
     if (job.options.keepLocal && job.document && job.exportDirectory) {

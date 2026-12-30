@@ -250,9 +250,14 @@ try {
   await page.locator('#redistill-cancel').click();
   await page.evaluate(() => {
     window._collectionFixture.jobs = [{ id: 'retained-video', title: '任务里的视频', url: 'https://example.com/video', status: 'completed', canRedistill: true,
-      message: '已保存', options: { ...window._collectionFixture.settings, keepLocal: true }, warnings: [] }];
+      message: '已保存', options: { ...window._collectionFixture.settings, keepLocal: true }, preview: { nodes: [] }, warnings: [] }];
     document.getElementById('tasks-section').open = true; window._changeCollection();
   });
+  await page.locator('.task-actions').getByText('打开缓存目录', { exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window._collectionCalls.filter(call => call.action === 'open-local')), [
+    { action: 'open-local', input: { id: 'retained-video' } }
+  ]);
+  assert.equal(await page.locator('#selection-section').isVisible(), false);
   await page.locator('.task-actions').getByText('按视频制作再蒸馏', { exact: true }).click();
   await page.locator('#redistill-start').click(); await page.locator('#redistill-dialog').waitFor({ state: 'hidden' });
   const fromTask = (await page.evaluate(() => window._collectionCalls)).filter(call => call.action === 'redistill').at(-1);
@@ -261,10 +266,12 @@ try {
   assert.deepEqual(errors, []);
   await page.evaluate(() => {
     window._collectionFixture.jobs = [{ id: 'downloaded-waiting', title: '已经下载、等待整理的视频', url: 'https://example.com/waiting', status: 'waiting_processing',
-      message: '素材下载完成，等待按顺序整理…', options: window._collectionFixture.settings, warnings: [] }];
+      message: '素材下载完成，等待按顺序整理…', options: window._collectionFixture.settings, preview: { nodes: [] }, warnings: [] }];
     window._changeCollection();
   });
   await page.locator('.task .badge').getByText('等待整理', { exact: true }).waitFor();
+  await page.locator('.task-actions').getByText('打开缓存目录', { exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window._collectionCalls.filter(call => call.action === 'open-local').at(-1).input), { id: 'downloaded-waiting' });
   await page.locator('#status-filter').selectOption('active');
   assert.equal(await page.locator('#tasks-section').evaluate(section => section.getBoundingClientRect().bottom <= document.querySelector('.settings-tabs').getBoundingClientRect().top), true);
   assert.equal(await page.locator('.task').count(), 1);
@@ -272,6 +279,13 @@ try {
   assert.equal(await page.locator('.task-actions').getByText('删除任务', { exact: true }).count(), 0);
   await page.screenshot({ path: path.join(output, 'waiting-processing.png') });
   await page.locator('#status-filter').selectOption('all');
+  await page.evaluate(() => {
+    window._collectionFixture.jobs[0].status = 'awaiting_selection';
+    window._changeCollection();
+  });
+  await page.locator('.task-actions').getByText('选择内容', { exact: true }).click();
+  assert.equal(await page.locator('#selection-section').isVisible(), true);
+  assert.equal(await page.locator('.task-actions').getByText('打开缓存目录').count(), 0);
   await page.evaluate(() => {
     window._collectionFixture.jobs = [];
     window._collectionFixture.latestCompletion = { id: 'saved-receipt', title: '刚完成的任务', page: { id: 'saved-page' } };
