@@ -11,15 +11,10 @@ const checkOnly = mode === 'client-local' || mode === 'client-check';
 const target = process.argv[7] || undefined;
 if (target && !/^\d+\.\d+\.\d+$/.test(target)) throw Error('Invalid Notion version');
 const live = mode === 'client-live' || checkOnly && !!target;
-if ((!checkOnly && !['update', 'rollback', 'client', 'client-live', 'client-gpu'].includes(mode)) || !Number.isSafeInteger(parentPid) || parentPid <= 0 || parentPid === process.pid || !process.connected) throw Error('Invalid update helper invocation');
+if ((!checkOnly && !['update', 'rollback', 'client', 'client-live'].includes(mode)) || !Number.isSafeInteger(parentPid) || parentPid <= 0 || parentPid === process.pid || !process.connected) throw Error('Invalid update helper invocation');
 const plan = mode === 'client' || live || checkOnly ? { before: process.argv[4], after: process.argv[5] } : null;
 if (plan && ![plan.before, plan.after].every(value => /^[a-f\d]{40}$/.test(value || ''))) throw Error('Invalid client update revisions');
 process.send({ ready: true });
-if (mode === 'client-gpu') {
-  const { retryGpu } = await import('./update-validation.mjs');
-  await retryGpu(path.resolve(import.meta.dirname, '..'), stateRoot, process.argv[4]);
-  process.exit(0);
-}
 const alive = () => { try { process.kill(parentPid, 0); return true; } catch { return false; } };
 async function waitForExit() {
   const until = Date.now() + 30000;
@@ -34,7 +29,7 @@ if (plan) {
   const { applyClientUpdate } = await import('./client-update-helper.mjs');
   const applied = await applyClientUpdate({ root: stateRoot, project: path.resolve(import.meta.dirname, '..'), plan,
     checkOnly, local: mode === 'client-local', external: process.argv[6], target,
-    repair: process.argv[8] !== 'no-repair' && (async options => (await import('./update-repair.mjs')).repairUpdate(options)),
+    repair: (live || checkOnly) && process.argv[8] !== 'no-repair' && (async options => (await import('./update-repair.mjs')).repairUpdate(options)),
     finalize: async options => (await import('./update-validation.mjs')).finalizeStartup(options),
     validate: async options => (await import('./update-validation.mjs')).validateUpdate(options),
     ...(live ? { parentStillRunning: alive, async beforeRestart() {

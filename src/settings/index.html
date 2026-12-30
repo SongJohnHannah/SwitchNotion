@@ -134,9 +134,9 @@
           <h2>Switch Notion 程序更新</h2><p id="client-code-version" class="dialog-description">正在读取当前代码版本…</p>
           <p id="client-code-help" class="field-help">点击后检查当前安装可用的更新。更新前请确认页面编辑已同步，并结束录音或 AI 任务。</p>
           <progress id="client-update-progress" max="100" value="0" aria-label="更新进度" hidden></progress>
-          <p class="field-help">检测时会自动补装缺少的语音 Python 依赖和 Playwright Core，首次安装需要联网。不会自动下载语音模型。显存不足时等待重试，失败项保留至复测通过。</p>
+          <p class="field-help">检测时会自动补装缺少的语音 Python 依赖和 Playwright Core，首次安装需要联网。不会自动下载语音模型。显存不足时下次点击更新再试，失败项保留至复测通过。</p>
           <label class="check-label"><input type="checkbox" id="update-repair" checked> 自动修复并推送 GitHub main（Flash · 标准思考）</label>
-          <p class="field-help">使用配置中心的 DeepSeek 密钥。复现失败后，仅发送检查编号和相关已提交代码片段。通过回归测试后才推送。本次可取消勾选。</p>
+          <p class="field-help">仅点击更新后，使用配置中心的密钥分析可复现的测试、启动或功能检查失败。只发送检查编号、错误类别和相关已提交代码片段。最多同时修复 3 个文件的 6 处问题，关联测试通过才推送。平时自动处理已适配的 DeepSeek 免费额度误报，不调用修复 API。</p>
           <label class="check-label"><input type="checkbox" id="update-test-ai"> 本次调用真实 AI 检验合成样例（可能计费）</label>
           <label class="check-label"><input type="checkbox" id="update-test-page"> 本次在「NotionSwitch 测试」下新建验证子页和数据库</label>
           <div class="form-actions"><button id="update-switch-notion" class="button primary">更新 Switch Notion</button><button id="install-git" class="button" hidden>从官网下载 Git</button></div>

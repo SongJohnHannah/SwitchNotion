@@ -32,7 +32,7 @@ export async function applyClientUpdate({ project, root, plan, client = new clie
     if (!repair) return false;
     try {
       const result = await repair({ project, root, client, plan, report, meter, phase, local });
-      repairMessage = result?.message || '';
+      repairMessage += result?.message || '';
       if (!result?.sha || result.sha === plan.after) return false;
       plan = { ...plan, after: result.sha };
       repaired = true;
@@ -86,10 +86,9 @@ export async function applyClientUpdate({ project, root, plan, client = new clie
       checklist.saveChecklist(root, report);
     } });
     const failedTests = !tests.ok && !tests.missing && !tests.timedOut;
-    if (failedTests && await attempt('tests')) {
-      tests = { ok: true };
-      if (!restart) repairMessage += '下次启动加载修复。';
-    }
+    // A same-version check can collect test and renderer failures in one
+    // repair request. A restart must first pass the test gate.
+    if (restart && failedTests && await attempt('tests')) tests = { ok: true };
     if (!restart) {
       if (tests.missing || tests.timedOut) throw Error(tests.missing ? '缺少测试文件。' : '自动测试超时。');
     } else {

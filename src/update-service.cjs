@@ -19,20 +19,6 @@ class UpdateService {
     try { this.loadedAdapterHash = JSON.parse(fs.readFileSync(path.join(root, 'prepared.json'), 'utf8')).adapterHash; } catch {}
     this.clientUpdates = clientUpdates || new ClientUpdate({ root, projectDirectory });
     this.load = load || (() => import(pathToFileURL(path.join(this.projectDirectory, 'scripts', 'runtime-update.mjs')).href));
-    // Resume postponed tests after a desktop restart, even with Settings closed.
-    if (platform.id === 'win32') {
-      const timer = setInterval(() => void this.retryGpu().catch(() => {}), 60000);
-      timer.unref();
-    }
-  }
-  async retryGpu() {
-    const report = checklist.readChecklist(this.root);
-    if (!report?.rows.some(row => row.id === 'gpu' && row.auto === 'waiting') || this.validationActive() || this.isBusy()) return;
-    const { gpuCapacity, gpuWaitReason } = require('./speech/gpu-capacity.cjs');
-    if (gpuWaitReason(await gpuCapacity()) || this.validationActive() || this.isBusy()) return;
-    this.updating = true;
-    try { await this.startWorker('client-gpu', [report.id]); }
-    catch { this.updating = false; }
   }
   validationActive() {
     if (this.updating) return true;
@@ -146,7 +132,7 @@ class UpdateService {
         if (done) return;
         done = true; clearTimeout(timer);
         child.removeAllListeners('message'); child.removeAllListeners('exit'); child.on('error', () => {});
-        if (ok && (live || mode === 'client-gpu' || mode === 'client-local' || mode === 'client-check')) {
+        if (ok && (live || mode === 'client-local' || mode === 'client-check')) {
           if (live) child.once('message', value => {
             if (value?.restart !== true || !child.connected) return;
             const allowed = !this.isBusy();
@@ -155,20 +141,6 @@ class UpdateService {
           child.once('exit', () => {
             this.updating = false;
             const last = this.clientUpdates.last?.();
-            if (mode === 'client-gpu') {
-              const latest = checklist.readChecklist(this.root);
-              const gpu = latest?.rows.find(row => row.id === 'gpu');
-              if (latest?.id !== revisions[0] || !gpu) return;
-              if (gpu.auto === 'running') {
-                checklist.recordResult(gpu, { auto: 'failed', detail: 'GPU 复测中断' });
-                checklist.saveChecklist(this.root, latest);
-              }
-              if (last && ['applied', 'checked'].includes(last.status)) {
-                const problems = latest.rows.some(row => row.unresolved || row.manual === 'failed');
-                this.clientUpdates.save(last.status, last.message.split('GPU 复测结束。')[0] + 'GPU 复测结束。' + (problems ? '有待修复项，请查看功能清单。' : '请查看功能清单。'), last, 100);
-              }
-              return;
-            }
             if (['applying', 'testing', 'downloaded'].includes(last?.status)) this.clientUpdates.save('blocked', '更新检查中断，请重新尝试。', last);
           });
         } else if (child.connected) child.disconnect();

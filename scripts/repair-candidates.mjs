@@ -2,13 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import parser from '../src/compat/parser.cjs';
 
-// Only literal edits and null-safe reads. The model never supplies JavaScript,
+// Only locally generated edits and constrained CSS identifiers. The model never supplies JavaScript,
 // a filesystem path, a shell command, or a range to delete.
-const eligible = /^src\/(?:[\w-]+\/)*[\w-]+\.(?:c?js)$/;
-const sensitive = /(?:^|[\/-])(?:auth|login|credential|account|token|provider|permission|policy|security|crypto|routing|update|settings|preload-bridge|operator|installer|parser|vendor|approval|mutation|secret|webhook|sandbox|executor|shell|network|mcp|tools?|filesystem|file|download|upload|proxy|command|write)(?:[\/.-]|$)/i;
+const eligible = /^(?:[\w-]+\/)*[\w-]+\.[cm]?js$/;
+const sensitive = /(?:^|[\/-])(?:tests?|spec|check|repair|release|publish|deploy|build|package|start-desktop|compat|original|fixtures|ci|auth|login|credential|session|consent|billing|key|keys|notion|permissions|validation|signature|integrity|safety|git|payment|tokens|access|accessibility|secrets|credentials|account|token|provider|permission|policy|security|crypto|routing|update|settings|preload-bridge|operator|installer|parser|vendor|approval|mutation|secret|webhook|sandbox|executor|shell|network|mcp|tools?|filesystem|file|download|upload|proxy|command|write)(?:[\/.-]|$)/i;
 const privateText = /(?:sk-|ntn_|secret_|gh[pousr]_)[\w-]{6}|(?:password|private.key|api.key|authorization|bearer|cookie|secret|credential|access.token)|https?:|[A-Z]:\\|\/(?:Users|home)\/|[\w.+-]+@[\w.-]+/i;
 const selector = /^[.#][a-zA-Z][\w-]{1,70}$/;
-const safeMember = /^(?:length|size|width|height|top|bottom|left|right|x|y|name|label|textContent|value|type|id|items|status|title|data|target|currentTarget|children|firstChild|parentElement|classList|dataset|style|content|message)$/;
+const safeMember = /^(?:length|size|width|height|top|bottom|left|right|x|y|name|label|textContent|value|type|id|items|status|title|data|target|currentTarget|children|rows|blocks|results|options|tags|entries|groups|pages|lines|records|attributes|description|subtitle|body|detail|text|summary|firstChild|parentElement|classList|dataset|style|content|message)$/;
+
+const listMethod = /^(?:map|flatMap|filter|find|findIndex|some|every|forEach)$/;
+const textMethod = /^(?:trim|trimStart|trimEnd|toLowerCase|toUpperCase|startsWith|endsWith|split)$/;
+const valuePath = node => node.type === 'Identifier' ||
+  node.type === 'MemberExpression' && !node.computed && safeMember.test(node.property.name) && valuePath(node.object);
+const domQuery = node => node.type === 'CallExpression' && node.callee.type === 'MemberExpression' &&
+  !node.callee.computed && ['querySelector', 'closest', 'getElementById'].includes(node.callee.property.name);
 
 export function candidates(file, source, focus = []) {
   if (!eligible.test(file) || sensitive.test(file) || source.length > 250000) return [];
@@ -18,19 +25,38 @@ export function candidates(file, source, focus = []) {
   function add(node, kind, values, start = node.start, end = node.end) {
     const line = node.loc.start.line;
     const context = lines.slice(Math.max(0, line - 3), line + 2).join('\n');
-    if (privateText.test(context) || context.length > 900 || /(?:\.exec\(|eval\(|require\(|\b(?:grant|admin|allow|deny|approve|secure|isTrusted|bypass|delete|unlink|writeFile|fetch)\b)/i.test(context)) return;
+    if (node.loc.end.line !== line || end - start > 128 || privateText.test(context) || context.length > 900 || /(?:\.exec\(|eval\(|require\(|\b(?:grant|admin|allow|deny|approve|secure|isTrusted|bypass|delete|unlink|writeFile|fetch)\b)/i.test(context)) return;
     if (focus.length && !focus.some(n => Math.abs(n - line) <= 24)) return;
     choices.push({ file, line, context, kind, original: source.slice(start, end), start, end, values });
   }
   function walk(node, parent) {
     if (!node?.type) return;
-    if (node.type === 'MemberExpression' && !node.optional && !node.computed && node.object.type === 'Identifier' &&
-        safeMember.test(node.property.name) && ['VariableDeclarator', 'ReturnStatement', 'Property', 'TemplateLiteral', 'BinaryExpression', 'LogicalExpression'].includes(parent.type) &&
+    if (node.type === 'MemberExpression' && !node.optional && !node.computed && (valuePath(node.object) || domQuery(node.object)) &&
+        safeMember.test(node.property.name) && (['VariableDeclarator', 'ReturnStatement', 'Property', 'TemplateLiteral', 'BinaryExpression', 'LogicalExpression'].includes(parent.type) ||
+          parent.type === 'MemberExpression' && parent.object === node && valuePath(parent)) &&
         source.slice(node.object.end, node.property.start) === '.') {
       add(node, 'null-safe read', ['?.'], node.object.end, node.property.start);
     }
+    // Keep an explicit 0, false or empty label when applying display defaults.
+    if (node.type === 'LogicalExpression' && node.operator === '||' && valuePath(node.left) &&
+        node.right.type === 'Literal' && ['number', 'string', 'boolean'].includes(typeof node.right.value) &&
+        ['VariableDeclarator', 'ReturnStatement', 'Property', 'TemplateLiteral'].includes(parent.type)) {
+      const gap = source.slice(node.left.end, node.right.start);
+      if (/^\s*\|\|\s*$/.test(gap)) {
+        const start = node.left.end + gap.indexOf('||');
+        add(node, 'preserve explicit zero, false or empty text', ['??'], start, start + 2);
+      }
+    }
     if (node.type === 'CallExpression') {
       const [first, second] = node.arguments, method = node.callee.property?.name || node.callee.name;
+      const receiver = node.callee.object;
+      if (node.callee.type === 'MemberExpression' && !node.callee.computed && !node.callee.optional && valuePath(receiver)) {
+        const input = source.slice(receiver.start, receiver.end);
+        if (/^[\w$]+(?:\.[\w$]+)*$/.test(input)) {
+          if (listMethod.test(method)) add(receiver, 'missing list', ['(' + input + ' ?? [])']);
+          if (textMethod.test(method)) add(receiver, 'missing text', ["(" + input + " ?? '')"]);
+        }
+      }
       if (['querySelector', 'querySelectorAll', 'matches', 'closest'].includes(method) && first?.type === 'Literal' && selector.test(first.value)) {
         add(first, 'single CSS class or id', []);
       }
@@ -47,36 +73,24 @@ export function candidates(file, source, focus = []) {
   return choices;
 }
 
-export function repairChoices(project, log) {
-  // Project-relative locations only. Test titles, assertions, paths, logs,
-  // crash dumps and runtime settings never become part of the prompt.
-  const files = new Map(), tests = new Set();
-  const failed = log.split(/^not ok \d+ - /m).slice(1, 10).map(block => block.split(/^\s*\.\.\./m)[0].slice(0, 12000).replace(/\\+/g, '/'));
-  for (const block of failed) {
-    for (const [, file, line] of block.matchAll(/\b(src\/[\w/-]+\.c?js):(\d+)/g)) {
-      if (!eligible.test(file)) continue;
-      if (!files.has(file)) files.set(file, []);
-      files.get(file).push(Number(line));
-    }
-    for (const [, test] of block.matchAll(/\btests\/([\w-]+\.test\.mjs):/g)) tests.add(test);
-  }
-  for (const test of tests) {
-    const testFile = path.join(project, 'tests', test);
-    if (!fs.lstatSync(testFile, { throwIfNoEntry: false })?.isFile()) continue;
-    for (const [, file] of fs.readFileSync(testFile, 'utf8').matchAll(/['"](?:\.\.\/)?(src\/[\w/-]+\.c?js)['"]/g)) {
-      if (!files.has(file)) files.set(file, []);
-    }
-  }
-  const choices = [];
+export function repairChoices(inputs, files) {
+  const byFile = [];
   for (const [file, focus] of files) {
     if (!eligible.test(file) || sensitive.test(file)) continue;
-    const target = path.join(project, file);
-    if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isFile() || fs.realpathSync(target) !== path.resolve(target)) continue;
-    const source = fs.readFileSync(target, 'utf8');
-    for (const choice of candidates(file, source, focus)) {
-      choices.push(choice);
-      if (choices.length >= 24) return choices;
+    const source = inputs.get(file);
+    if (!source) continue;
+    const items = candidates(file, source, focus);
+    if (focus.length) {
+      const distance = item => Math.min(...focus.map(line => Math.abs(line - item.line)));
+      items.sort((a, b) => distance(a) - distance(b));
     }
+    if (items.length) byFile.push(items);
+    if (byFile.length >= 24) break;
+  }
+  // One busy renderer file must not crowd out a related failing module.
+  const choices = [];
+  for (let index = 0; choices.length < 24 && byFile.some(items => items[index]); index++) {
+    for (const items of byFile) if (items[index] && choices.length < 24) choices.push(items[index]);
   }
   return choices;
 }
@@ -89,4 +103,41 @@ export function replacement(choice, value) {
   if (choice.kind !== 'single CSS class or id' || typeof value !== 'string' || !selector.test(value) ||
       value[0] !== choice.original[1] || value === choice.original.slice(1, -1)) throw Error('Invalid selector');
   return JSON.stringify(value);
+}
+
+// Decode model output as references to reviewed operations. Build every edit
+// in memory before writing any part of a multi-file change to the worktree.
+export function decodeEdits(response, choices) {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) throw Error('Invalid response');
+  if (!Object.keys(response).length) return [];
+  const list = Object.hasOwn(response, 'edits') && Object.keys(response).length === 1 ? response.edits : [response];
+  if (!Array.isArray(list) || list.length > 6) throw Error('Invalid edit count');
+  const edits = [];
+  for (const edit of list) {
+    if (!Number.isInteger(edit?.id) || !choices[edit.id] || !Object.hasOwn(edit, 'value') || Object.keys(edit).length !== 2) throw Error('Invalid edit');
+    const choice = choices[edit.id];
+    if (edits.some(({ choice: old }) => old.file === choice.file && choice.start < old.end && choice.end > old.start)) throw Error('Overlapping edits');
+    edits.push({ choice, text: replacement(choice, edit.value) });
+  }
+  if (new Set(edits.map(edit => edit.choice.file)).size > 3) throw Error('Too many files');
+  return edits;
+}
+
+export function prepareEdits(work, edits) {
+  const files = new Map();
+  for (const { choice, text } of [...edits].sort((a, b) => b.choice.start - a.choice.start)) {
+    const { file, start, end, original } = choice;
+    const target = path.join(fs.realpathSync(work), file);
+    if (!files.has(file)) {
+      if (!eligible.test(file) || sensitive.test(file) || !fs.lstatSync(target).isFile() ||
+          fs.realpathSync(target) !== path.resolve(target)) throw Error('Invalid repair target');
+      const source = fs.readFileSync(target, 'utf8');
+      files.set(file, { target, source, patched: source });
+    }
+    const entry = files.get(file);
+    if (entry.patched.slice(start, end) !== original) throw Error('Source changed');
+    entry.patched = entry.patched.slice(0, start) + text + entry.patched.slice(end);
+  }
+  for (const { patched } of files.values()) parser.parse(patched, { ecmaVersion: 2024, sourceType: 'module' });
+  return files;
 }

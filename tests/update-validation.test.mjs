@@ -7,7 +7,7 @@ import checklist from '../src/update-checklist.cjs';
 import { UpdateService } from '../src/update-service.cjs';
 import { applyClientUpdate } from '../scripts/client-update-helper.mjs';
 import { waitForRuntime } from '../scripts/runtime-health.mjs';
-import { retryGpu, waitForRenderer, probeRenderer, probeSelection, recordingResult, validateRendererChecks, validateUpdate } from '../scripts/update-validation.mjs';
+import { waitForRenderer, probeRenderer, probeSelection, recordingResult, validateRendererChecks, validateUpdate } from '../scripts/update-validation.mjs';
 
 test('recording requires positive proof from the same running process even with all three assets', async () => {
   const state = { pid: 123, compatibility: { unsupportedAssets: [] },
@@ -155,7 +155,9 @@ test('local verification runs diagnostics even after failed tests and never appl
   assert.ok(ok);
   assert.equal(client.state, 'checked');
   const report = checklist.readChecklist(root);
-  await retryGpu(root, root, 'stale');
+  report.rows.push({ id: 'gpu', auto: 'waiting' });
+  assert.ok(checklist.retryPlan(report).checks.has('gpu'));
+  report.rows.pop();
   assert.deepEqual(checklist.readChecklist(root), report);
 });
 

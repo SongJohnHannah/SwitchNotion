@@ -20,7 +20,7 @@ import { checkModels, checkTestPage } from './update-live.mjs';
 
 const skip = detail => ({ auto: 'skipped', detail });
 const fail = detail => ({ auto: 'failed', detail });
-const waiting = detail => ({ auto: 'waiting', detail: detail + '，空闲后自动重试' });
+const waiting = detail => ({ auto: 'waiting', detail: detail + '，下次点击更新时复测' });
 const run = promisify(execFile);
 const localEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !key.startsWith('NOTION_SWITCH_') && !['NODE_TEST_CONTEXT', 'ELECTRON_RUN_AS_NODE'].includes(key)));
@@ -86,12 +86,6 @@ function runner(root, report, only) {
   };
 }
 
-export async function retryGpu(project, root, id) {
-  const report = checklist.readChecklist(root);
-  if (report?.id !== id || !report.rows.some(row => row.id === 'gpu' && row.auto === 'waiting')) return;
-  await runner(root, report)('gpu', () => checkGpu(project, root), 'GPU 推理复测失败，请检查驱动和语音模型');
-}
-
 async function replay(project, asset) {
   const file = path.join(project, 'research/.public-assets', asset);
   let response;
@@ -108,6 +102,7 @@ async function replay(project, asset) {
   assert.ok(result?.changed && result.kinds.length);
   const output = await result.response.text();
   new Script(output);
+  if (/^(?:34706|95271)-/.test(asset)) assert.ok(result.kinds.includes('availability') && output.includes('==="ai_usage"'));
   if (popupAsset.test(asset)) assert.ok(result.kinds.includes('selection') && output.includes('data-notion-switch-selection-chat-host') && output.includes('__notionSwitchCheck'));
   if (loaderAsset.test(asset)) assert.ok(result.kinds.includes('selection') && output.includes('__notionSwitchWriter'));
   if (result.kinds.includes('recording')) assert.ok(output.includes('stopDictationAfterLocalFlush') && output.includes('audioEncoderQueue.afterFlush()'));

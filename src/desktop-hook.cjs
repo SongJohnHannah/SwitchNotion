@@ -351,7 +351,10 @@ async function route(request, passthrough, ses) {
     if (!response.ok) return response;
     let adapted;
     try {
-      adapted = await adaptResponse(response, compatAsset, { localSpeechEnabled: nativeSpeech.enabled, audioEndpoint: nativeSpeech.endpoint, inputMode: settings.speech.inputMode,
+      adapted = await adaptResponse(response, compatAsset, { localChatEnabled: () => {
+        const status = provider.status();
+        return status.mode === 'deepseek' && status.keyConfigured;
+      }, localSpeechEnabled: nativeSpeech.enabled, audioEndpoint: nativeSpeech.endpoint, inputMode: settings.speech.inputMode,
         prepare: async () => { if (nativeSpeech.enabled) await nativeSpeech.ready; } });
       if (adapted === null) return response;
       if (adapted.kinds.includes('audio') && nativeSpeech.enabled && adapted.changed) nativeSpeech.transportReady = true;

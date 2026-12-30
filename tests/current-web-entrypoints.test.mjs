@@ -109,3 +109,13 @@ test('current attachment consumer reads local documents and preserves the ordina
   const ordinary = await run({ ...args, taskArgs: { url: 'https://file.notion.so/file.pdf' } });
   assert.equal(ordinary.success, true); assert.equal(subscriptions, 1); assert.equal(request.headers, undefined);
 });
+
+test('repacked quota decision is local to configured DeepSeek even on a warmed response', fixtureOptions('repacked'), async () => {
+  const { adaptResponse } = require('../src/compat/response.cjs');
+  const bytes = fs.readFileSync(sample('repacked'));
+  const enabled = await adaptResponse(new Response(bytes), assets.repacked, { localChatEnabled: () => true });
+  assert.ok(enabled.changed && enabled.kinds.includes('availability'));
+  const ordinary = new Response(bytes);
+  assert.equal(await adaptResponse(ordinary, assets.repacked, { localChatEnabled: () => false }), null);
+  assert.deepEqual(Buffer.from(await ordinary.arrayBuffer()), bytes);
+});

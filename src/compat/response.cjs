@@ -56,8 +56,11 @@ async function adaptResponse(response, asset, options = {}) {
   const store = storeAsset.test(asset), speech = !!options.localSpeechEnabled;
   const slot = store ? 'store' : /^(34706|95271)-/.test(asset) ? 'availability' : null;
   const bytes = await scriptBytes(response, asset);
+  // A previously warmed local chat response must never affect ordinary Notion.
   const cached = slot && recent.get(slot);
+  const localChat = () => !options.localChatEnabled || options.localChatEnabled() === true;
   if (bytes && cached?.asset === asset && cached.speech === speech && bytes.equals(cached.bytes)) {
+    if (slot === 'availability' && !localChat()) return null;
     return adaptedResponse(response, asset, cached);
   }
   const source = candidateSource(bytes, asset);
@@ -66,6 +69,7 @@ async function adaptResponse(response, asset, options = {}) {
     return null;
   }
   const kinds = scriptKinds(source, asset), records = [];
+  if (kinds.includes('availability') && !localChat()) return null;
   if (writer) kinds.push('selection');
   let patched;
   try {

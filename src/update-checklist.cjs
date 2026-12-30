@@ -58,7 +58,8 @@ const diagnostics = [
 const scripts = {
   '25894-458c95b804c22c85.js': '选区浮窗加载入口',
   'AgentServiceWriterPopup-d766e63d3f9080e7.js': '新版「询问 AI」浮窗',
-  '34706-0cd6660caba66271.js': '当前 AI 入口', '51836-61b7c7a2a279666d.js': '模型思考菜单',
+  '34706-9f9a53675c2a1868.js': '新版 DeepSeek 聊天入口与免费额度误报',
+  '34706-0cd6660caba66271.js': '旧版 AI 入口', '51836-61b7c7a2a279666d.js': '模型思考菜单',
   '17048-6189e2c8d131bf68.js': '新版录音连接', '91814-6a158cabb5a25d49.js': '录音停止与排空',
   '58970-b6c8f9935145739b.js': '新版录音停止与尾音编码',
   '17048-69be5ded543ba2a4.js': '录音连接', '17521-4487fca4b7b073b8.js': '音频传输',
@@ -74,7 +75,7 @@ function retryPlan(report, external) {
   let manual = false, optIn = false;
   for (const row of report?.rows || []) {
     if (row.manual === 'failed') manual = true;
-    const unfinished = report.fullRun && (row.auto === 'running' || row.auto === 'pending');
+    const unfinished = row.id === 'gpu' && row.auto === 'waiting' || report.fullRun && (row.auto === 'running' || row.auto === 'pending');
     if (!unfinished && !row.unresolved && row.auto !== 'failed') continue;
     if (row.id === 'ai' || row.id === 'page') {
       if (!checks.has(row.id)) optIn = true;
@@ -101,6 +102,7 @@ function recordResult(row, state) {
 function beginChecklist(root, plan) {
   const previous = readChecklist(root);
   const report = { schema: 1, id: randomUUID(), target: plan.after, platform: process.platform,
+    repairHistory: Array.isArray(previous?.repairHistory) ? previous.repairHistory.filter(hash => /^[a-f0-9]{64}$/.test(hash)).slice(-24) : [],
     rows: [...features, ...diagnostics].filter(([id]) => process.platform === 'win32' || !['gpu', 'electron'].includes(id)).map(([id, name, scenario = '']) => {
       const prior = previous?.rows.find(row => row.id === id);
       const row = { id, name, scenario, auto: 'pending', manual: prior?.manual === 'failed' ? 'failed' : 'pending' };
