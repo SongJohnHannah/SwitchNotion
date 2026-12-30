@@ -88,7 +88,7 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
   const { head, remote } = await client.inspect({ clean: true });
   if (head !== plan.after || !clients.approvedRemote(remote) || await client.run(['remote', 'get-url', '--push', '--all', 'origin']) !== remote ||
       await client.run(['rev-parse', '--verify', 'refs/remotes/origin/main']) !== head) return { message: '本地与 GitHub main 不一致，已暂停自动修复。' };
-  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'switch-repair-'));
+  const parent = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'switch-repair-'));
   const work = path.join(parent, 'work'), state = path.join(parent, 'state');
   const git = makeClient(work);
   let added = false;

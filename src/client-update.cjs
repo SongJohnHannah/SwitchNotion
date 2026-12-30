@@ -51,7 +51,9 @@ class ClientUpdate {
   last() { try { return JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { return null; } }
   async inspect({ clean = false } = {}) {
     const top = await this.run(['rev-parse', '--show-toplevel']);
-    if (fs.realpathSync(top) !== fs.realpathSync(this.project)) throw Error('当前安装不是独立的 Switch Notion 源码仓库，无法直接更新代码。');
+    // Git may expand a Windows 8.3 temp path or return the on-disk casing.
+    // Compare native canonical roots, never a lowercased string or prefix.
+    if (fs.realpathSync.native(top) !== fs.realpathSync.native(this.project)) throw Error('当前安装不是独立的 Switch Notion 源码仓库，无法直接更新代码。');
     const remote = await this.run(['remote', 'get-url', 'origin']);
     if (!approvedRemote(remote)) throw Error('更新来源不是已识别的 Switch Notion 仓库，已保留当前代码。');
     const branch = await this.run(['symbolic-ref', '--quiet', '--short', 'HEAD']);

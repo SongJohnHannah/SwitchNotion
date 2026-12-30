@@ -37,6 +37,22 @@ test('restore experience is scoped to failed restore checks and independent slow
   assert.deepEqual(choices(site, 'not ok 1 - restore budget - cache wait'), []);
 });
 
+test('restore repair accepts another spelling of the same Windows root but rejects a nested project', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'switch-RootCase-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = fs.realpathSync.native(dir), child = path.join(root, 'child');
+  fs.mkdirSync(child);
+  const alternate = process.platform === 'win32' && fs.existsSync(root.toUpperCase()) ? root.toUpperCase() : dir;
+  const run = async args => ({
+    'rev-parse --show-toplevel': root,
+    'remote get-url origin': 'https://github.com/SongJohnHannah/SwitchNotion.git',
+    'symbolic-ref --quiet --short HEAD': 'main',
+    'rev-parse --verify HEAD': 'a'.repeat(40)
+  })[args.join(' ')];
+  assert.equal((await new ClientUpdate({ root, projectDirectory: alternate, run }).inspect()).head, 'a'.repeat(40));
+  await assert.rejects(new ClientUpdate({ root, projectDirectory: child, run }).inspect(), /独立/);
+});
+
 test('restore experience fixes five regressions in one simulated Flash request and verifies before publishing', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-regression-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
