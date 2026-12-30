@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { prepareRuntime, prepareRuntimeForLaunch, adapterHash, acceptRuntime, rollbackRuntime, updateStatus, DesktopSourceError } from '../scripts/runtime-update.mjs';
+import { prepareRuntime, prepareRuntimeForLaunch, adapterHash, launchAdapterHash, acceptRuntime, rollbackRuntime, updateStatus, DesktopSourceError } from '../scripts/runtime-update.mjs';
 import { inspectDesktop } from '../scripts/desktop-compat.mjs';
 import { sha256, readArchive } from '../scripts/asar.mjs';
 import { launchLock } from '../scripts/launch-lock.mjs';
@@ -36,6 +36,39 @@ function fixture(t) {
   fs.mkdirSync(root); fs.mkdirSync(path.join(sourceProject, 'src'), { recursive: true }); fs.writeFileSync(path.join(sourceProject, 'src/desktop-hook.cjs'), '// fixture hook');
   return { root, source, sourceProject, platform: platformModule.createDesktopPlatform({ id: 'win32', arch: 'x64' }) };
 }
+test('Windows builds a compressed main-process pack from the staged adapter and refreshes it after edits', async t => {
+  const { mount } = await import('../src/startup-pack.cjs').then(m => m.default);
+  const { createRequire } = await import('node:module');
+  const f = fixture(t), src = path.join(f.sourceProject, 'src');
+  build(f.source, '7.40.20');
+  fs.copyFileSync('src/startup-pack.cjs', path.join(src, 'startup-pack.cjs'));
+  const body = version => 'module.exports = [' + version + ', __dirname, require("./nested.cjs")];\n//' + 'fixture'.repeat(500);
+  fs.writeFileSync(path.join(src, 'main.cjs'), body(1));
+  fs.writeFileSync(path.join(src, 'nested.cjs'), 'module.exports = "模块"');
+  fs.writeFileSync(path.join(src, 'test-preload.cjs'), 'module.exports = false');
+  const dir = path.join(f.root, 'runtime/resources/notion-switch'), file = path.join(dir, 'startup.cjs.gz');
+  const load = createRequire(path.join(dir, 'desktop-hook.cjs'));
+  const first = await prepareRuntimeForLaunch(f);
+  assert.ok(first.startupPackHash);
+  acceptRuntime({ root: f.root });
+  const unchanged = await prepareRuntimeForLaunch(f);
+  assert.equal(unchanged.updateStatus, 'current');
+  assert.equal(unchanged.startupPackHash, first.startupPackHash);
+  assert.ok(fs.statSync(file).size < body(1).length);
+  const pack = mount(f.root, dir);
+  try {
+    assert.deepEqual(load('./main.cjs'), [1, dir, '模块']);
+    assert.equal(load('./test-preload.cjs'), false);
+    assert.equal(pack.hits, 2);
+  } finally { pack.close(); }
+  fs.writeFileSync(path.join(src, 'main.cjs'), body(2));
+  const next = await prepareRuntimeForLaunch(f);
+  assert.notEqual(next.startupPackHash, first.startupPackHash);
+  fs.writeFileSync(file, 'broken cache');
+  assert.equal(mount(f.root, dir), null);
+  delete load.cache[load.resolve('./main.cjs')];
+  assert.deepEqual(load('./main.cjs'), [2, dir, '模块']);
+});
 test('compatible future patch versions stage automatically, preserve user data, validate and support rollback without an update loop', async t => {
   const f = fixture(t), original = build(f.source, '7.40.20');
   const speech = () => new SpeechSettings({ root: f.root, provider: { status: () => ({}) } });
@@ -218,6 +251,50 @@ test('Windows launch reads source files concurrently and preserves hashes, edits
   assert.equal(fs.readFileSync(path.join(active, adapter, 'collection/1.cjs'), 'utf8'), '1');
 });
 
+test('Windows reuses unchanged source and offline bytes across edits and recovers a damaged cache', async t => {
+  const { f, src, active, backup, adapter } = windowsPair(t);
+  const edit = path.join(src, 'desktop-hook.cjs'), stable = path.join(src, 'stable.cjs');
+  fs.writeFileSync(stable, 'unchanged');
+  const reads = [], read = fs.promises.readFile;
+  t.mock.method(fs.promises, 'readFile', async (file, ...args) => { reads.push(file); return read(file, ...args); });
+  const update = async value => {
+    fs.writeFileSync(edit, value);
+    reads.length = 0;
+    const result = await prepareRuntimeForLaunch(f);
+    assert.equal(result.adapterOnly, true, result.message);
+    assert.equal(result.adapterHash, adapterHash(f.sourceProject));
+    assert.equal(fs.readFileSync(path.join(active, adapter, 'desktop-hook.cjs'), 'utf8'), value);
+    acceptRuntime(f);
+  };
+  await update('version 1');
+  reads.length = 0;
+  assert.equal((await prepareRuntimeForLaunch(f)).updateStatus, 'current');
+  assert.deepEqual(reads, []);
+  const before = await launchAdapterHash(f.sourceProject, f.root);
+  const date = new Date('2026-01-01T00:00:00Z');
+  fs.utimesSync(edit, date, date);
+  await prepareRuntimeForLaunch(f);
+  fs.writeFileSync(edit, 'version 2');
+  fs.utimesSync(edit, date, date);
+  assert.notEqual(await launchAdapterHash(f.sourceProject, f.root), before);
+  await update('version 2');
+  assert.deepEqual(reads.filter(name => name.startsWith(src + path.sep)), [edit]);
+  await update('version 3');
+  assert.ok(!reads.includes(path.join(backup, adapter, 'app-icon.ico')));
+  const offline = path.join(backup, adapter, 'app-icon.ico');
+  fs.writeFileSync(offline, 'wrong bytes!');
+  await update('version 4');
+  assert.ok(reads.includes(offline));
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'app-icon.ico'), 'utf8'), 'app-icon.ico');
+  fs.writeFileSync(path.join(f.root, 'windows-adapter.cache'), 'corrupt');
+  await update('version 5');
+  assert.ok(reads.includes(stable));
+  assert.ok(reads.includes(offline));
+  rollbackRuntime(f);
+  assert.equal(fs.readFileSync(path.join(active, adapter, 'desktop-hook.cjs'), 'utf8'), 'version 4');
+  assert.equal((await prepareRuntimeForLaunch(f)).updateStatus, 'held');
+});
+
 test('an interrupted Windows adapter update rolls back once and accepts a corrected edit', t => {
   const { f, src, second } = windowsPair(t);
   fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// rejected');
@@ -279,7 +356,8 @@ test('local collection and backend edits update the adapter without invalidating
   assert.match(first.assetHash, /^[a-f0-9]{64}$/);
   fs.mkdirSync(path.join(src, 'collection'));
   fs.writeFileSync(path.join(src, 'collection/video.cjs'), '// local collection');
-  for (const name of ['agent-runtime.cjs', 'provider.cjs', 'native-page-translation.cjs']) {
+  for (const name of ['agent-runtime.cjs', 'provider.cjs', 'native-page-translation.cjs',
+    'agent-mock.cjs', 'selection-chat-menu-preload.cjs', 'selection-chat.cjs', 'settings-service.cjs', 'document-content.cjs']) {
     fs.writeFileSync(path.join(src, name), '// backend only');
   }
   const local = prepareRuntime(f); acceptRuntime(f);

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { prepareRuntimeForLaunch, runtime, stateRoot, acceptRuntime, rollbackRuntime, previousRuntime, adapterHash, DesktopSourceError, project } from './runtime-update.mjs';
+import { prepareRuntimeForLaunch, runtime, stateRoot, acceptRuntime, rollbackRuntime, previousRuntime, launchAdapterHash, DesktopSourceError, project } from './runtime-update.mjs';
 import { openRunningWindow, waitForRuntime } from './runtime-health.mjs';
 import { launchLock } from './launch-lock.mjs';
 import platformModule from '../src/platform/index.cjs';
@@ -82,7 +82,7 @@ try {
 }
 const prepareEnded = performance.now();
 console.log(JSON.stringify({ ...prepared, prepareMs: Math.round(prepareEnded - prepareStarted) }));
-if (process.env.NOTION_SWITCH_CLIENT_UPDATE === '1' && prepared.adapterHash !== adapterHash(project)) throw Error('最新代码尚未接入，已保留此前运行版本。');
+if (process.env.NOTION_SWITCH_CLIENT_UPDATE === '1' && prepared.adapterHash !== await launchAdapterHash(project)) throw Error('最新代码尚未接入，已保留此前运行版本。');
 const accelerator = createRequire(import.meta.url)('../src/notion-accelerator.cjs');
 const smartLaunch = createRequire(import.meta.url)('../src/notion-smart-launch.cjs');
 const network = accelerator.read(stateRoot);

@@ -159,4 +159,12 @@ function recognitionResult(item, key) {
   if (key === 'vision' && item?.vision?.ocrText && item.vision.text === item.vision.ocrText) return null;
   return item?.[key];
 }
-module.exports = { defaults, kinds, mediaKinds, reportDetail, hash, publicUrl, extractUrls, destination, preferences, normalizeDocument, recoverTitle, selectedNodes, atomicJson, layoutNodes, recognitionResult };
+function readPreferences(file) {
+  if (!fs.existsSync(file)) return preferences();
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')), value = saved.settings || saved;
+  // The old processing options did not expose a persistent OCR off switch.
+  if ((saved.version === undefined || saved.version === 1) && value.denseOcr === false) delete value.denseOcr;
+  if (saved.platform && saved.platform !== process.platform) { value.browserExecutable = ''; value.browserProfile = ''; value.outputDirectory = ''; }
+  return preferences(value);
+}
+module.exports = { defaults, kinds, mediaKinds, reportDetail, hash, publicUrl, extractUrls, destination, preferences, readPreferences, normalizeDocument, recoverTitle, selectedNodes, atomicJson, layoutNodes, recognitionResult };

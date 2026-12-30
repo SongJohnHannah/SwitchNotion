@@ -5,10 +5,12 @@ const { selectionFrom, models } = require('./native-models.cjs');
 const { nativeContext, uuid } = require('./native-context.cjs');
 const { writeTools } = require('./notion-capabilities.cjs');
 const path = require('node:path');
-const { emptyCheckpoint, reconcileCheckpoints, reconcileCheckpoint, dataMessage } = require('./agent-context.cjs');
+const { emptyCheckpoint, reconcileCheckpoints, reconcileCheckpointAsync, dataMessage } = require('./agent-context.cjs');
 const { threadContext, selectionMessage, selectionDisplay } = require('./native-selection.cjs');
 const { mayUseRecord, requestScope } = require('./local-ai-scope.cjs');
 const clone = value => structuredClone(value);
+// Subscriptions belong to live readers only, never to persisted threads.
+const readers = new WeakMap();
 const response = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 // Native text can be a string or Notion rich-text spans. Annotation tuples
 // contain links/formatting, not additional user instructions or visible text.
@@ -28,14 +30,15 @@ const conversationTitle = text => {
 };
 
 class AgentMock {
-  constructor({ log = () => {}, delayMs = 140, stateFile, provider, workspace, images, webSources, memory, extensions } = {}) {
+  constructor({ log = () => {}, delayMs = 140, deferJournal = false, stateFile, provider, workspace, images, webSources, memory, extensions } = {}) {
     this.log = log; this.delayMs = delayMs; this.stateFile = stateFile; this.provider = provider; this.workspace = workspace; this.threads = new Map(); this.completed = 0; this.stopped = 0; this.failed = 0;
     this.images = images;
     this.webSources = webSources;
     this.memory = memory; this.extensions = extensions;
     if (stateFile && fs.existsSync(stateFile)) {
+      const restoreStart = performance.now();
       if (fs.statSync(stateFile).size > 10 * 1024 * 1024) throw Error('Local conversation store exceeds prototype limit');
-      const unfinished = [], recovered = [];
+      const unfinished = [], recovered = [], restoredModels = new Map();
       for (const saved of JSON.parse(fs.readFileSync(stateFile, 'utf8')).threads) {
         const t = { ...saved, entities: new Map(saved.entities.map(e => [e.id, e])), frames: [], stop: null, eventIds: new Set(saved.eventIds || []) };
         // Older versions saved model attachments but emitted an empty files
@@ -55,7 +58,7 @@ class AgentMock {
           const complete = this.entity(t, 'turn_completed', { turn_id: t.turns.at(-1).turnId, stop_reason: 'interrupted' });
           t.entities.set(complete.id, complete); t.session = this.session(t, 'idle');
         }
-        this.syncModel(t);
+        this.syncModel(t, restoredModels);
         if (/^(?:NotionSwitch · (?:deepseek[-\w.]+|mock)|NotionSwitch 本地模拟)$/.test(t.thread.data.title || '')) {
           const user = [...t.entities.values()].find(entity => entity.kind === 'user_message');
           t.thread.data.title = conversationTitle(user ? userText(user) : '');
@@ -72,9 +75,12 @@ class AgentMock {
         if (t.agentCheckpoint && !t.agentCheckpoint.completed) unfinished.push(t.agentCheckpoint);
         this.threads.set(t.thread.id, t);
       }
-      reconcileCheckpoints(path.dirname(stateFile), unfinished);
-      for (const checkpoint of recovered) this.log({ type: 'agent-checkpoint-recovered', verifiedWrites: checkpoint.receipts.filter(r => r.verified).length });
-      this.log({ type: 'local-conversations-restored', count: this.threads.size });
+      if (!deferJournal) {
+        reconcileCheckpoints(path.dirname(stateFile), unfinished);
+        for (const checkpoint of recovered) this.log({ type: 'agent-checkpoint-recovered', verifiedWrites: checkpoint.receipts.filter(r => r.verified).length });
+      }
+      this.log({ type: 'local-conversations-restored', count: this.threads.size,
+        deferredCheckpoints: deferJournal ? unfinished.length : 0, restoreMs: Math.round(performance.now() - restoreStart) });
     }
   }
   save() {
@@ -104,11 +110,18 @@ class AgentMock {
     const record = table === 'thread' ? this.find({ threadId: id })?.thread : undefined;
     return mayUseRecord(record, scope) ? record : undefined;
   }
-  syncModel(t) {
+  syncModel(t, restoredModels) {
     const selection = t.modelSelection || { type: 'automatic' };
     const provider = t.thread.data.agent_provider;
-    const cfg = this.provider?.config(selection);
-    const nativeId = selection.type === 'explicit' ? selection.model : models.find(m => m.apiId === cfg?.model)?.nativeId;
+    // A synchronous restore can contain many threads using the same model.
+    // Discard the cache after restore so the next turn sees preference edits.
+    const key = selection.type === 'explicit' ? selection.model : 'automatic';
+    let nativeId = restoredModels?.get(key);
+    if (!restoredModels?.has(key)) {
+      const cfg = this.provider?.config(selection);
+      nativeId = selection.type === 'explicit' ? selection.model : models.find(m => m.apiId === cfg?.model)?.nativeId;
+      restoredModels?.set(key, nativeId);
+    }
     if (nativeId) provider.model = nativeId; else delete provider.model;
     if (selection.type === 'automatic') provider.modelSelection = 'auto'; else delete provider.modelSelection;
   }
@@ -123,6 +136,7 @@ class AgentMock {
       if (patch.op === 'session_status') t.session = clone(patch.session);
     }
     t.frames.push({ patches: clone(patches), cursor: String(t.frames.length + 1) });
+    readers.get(t)?.forEach(notify => notify());
   }
   entity(t, kind, fields) { return { id: randomUUID(), kind, created_at: new Date().toISOString(), source: 'committed', sequence: ++t.sequence, session_id: t.sessionId, ...fields }; }
   session(t, status) { return { id: t.sessionId, session_id: t.sessionId, status, sequence: ++t.sequence, pending_input: null }; }
@@ -150,10 +164,20 @@ class AgentMock {
     this.emit(t, [{ op: 'put', entity: user }, { op: 'put', entity: assistant }, { op: 'session_status', session: this.session(t, 'running') }]);
     const answer = `NotionSwitch 本地模拟回复 · 第 ${turn.number} 轮\n\n原生 AI 请求已由本机原型接管。${previous ? `已保留前 ${turn.number - 1} 轮上下文，上一轮状态为 ${previous.status}。` : '这是第一轮模拟对话。'}\n\n此回复逐段输出，用于验证停止与续聊。本轮没有调用 Notion 推理服务或 DeepSeek。\n\n${'流式验证正在进行，可以点击原生停止按钮。'.repeat(5)}\n\n[NS-MOCK-DONE-${turn.number}]`;
     let offset = 0, timer, ended = false;
+    // Each preview contains the entire answer. Publish an immediate first
+    // token and batch following updates instead of cloning every prefix.
+    let textTimer, published = false;
+    const publishText = () => {
+      clearTimeout(textTimer);
+      textTimer = undefined;
+      published = true;
+      this.emit(t, [{ op: 'put', entity: assistant }]);
+      this.queueSave();
+    };
     const generation = new AbortController();
     const finish = reason => {
       if (ended) return;
-      ended = true; clearTimeout(timer);
+      ended = true; clearTimeout(timer); clearTimeout(textTimer);
       if (reason !== 'completed') generation.abort();
       if (reason !== 'completed' && writeTools.has(turn.activeTool)) assistant.content[0].text += '\n\n已停止后续操作；刚才的写入可能已到达 Notion，请先核对页面。';
       delete turn.activeTool;
@@ -248,7 +272,10 @@ class AgentMock {
         this.log({ type: 'native-page-context', present: turn.nativeContext.page_context_present, workspacePresent: !!turn.nativeContext.workspace_id, contextKeys: Object.keys(selectionInput.threadContext || {}) });
         const continuation = /^(?:请|帮我|麻烦)?\s*(?:继续|接着|接下来|只做剩余|完成剩余|continue\b|resume\b)/i.test(textFrom(content).trim());
         const checkpoint = continuation && t.agentCheckpoint && !t.agentCheckpoint.completed ? structuredClone(t.agentCheckpoint) : undefined;
-        if (checkpoint && this.stateFile) reconcileCheckpoint(path.dirname(this.stateFile), checkpoint);
+        if (checkpoint && this.stateFile) {
+          await reconcileCheckpointAsync(path.dirname(this.stateFile), checkpoint, generation.signal);
+          generation.signal.throwIfAborted();
+        }
         const operationScope = checkpoint?.operationScope || t.thread.id + ':' + turn.turnId;
         turn.operationScope = operationScope;
         if (checkpoint?.receipts.length) this.log({ type: 'agent-task-resumed', verifiedWrites: checkpoint.receipts.filter(r => r.verified).length });
@@ -266,9 +293,14 @@ class AgentMock {
         const calendar = meta.openCalendar?.({ userId: meta.userId || t.thread.created_by_id, spaceId: t.thread.space_id, signal: generation.signal });
         const calendarWrites = meta.openCalendarWrites?.({ ...aiScope, signal: generation.signal, operationScope });
         await runAgent({ provider: this.provider, config, messages, workspace: this.workspace, web, memory: this.memory, extensions: this.extensions, nativeGuidance, nativeServices: [calendar, calendarWrites].filter(Boolean), aiScope: { userId: meta.userId || t.thread.created_by_id, spaceId: t.thread.space_id }, nativeContext: turn.nativeContext, operationScope, checkpoint, signal: generation.signal,
-          onCheckpoint: value => { if (!ended) { t.agentCheckpoint = value; this.save(); } },
-          onText: delta => { if (!ended) { assistant.content[0].text += delta; this.emit(t, [{ op: 'put', entity: assistant }]); this.queueSave(); } },
-          onTextReset: characters => { if (!ended && characters) { assistant.content[0].text = assistant.content[0].text.slice(0, -characters); this.emit(t, [{ op: 'put', entity: assistant }]); } },
+          onCheckpoint: value => { if (!ended) { if (textTimer) publishText(); t.agentCheckpoint = value; this.save(); } },
+          onText: delta => {
+            if (ended) return;
+            assistant.content[0].text += delta;
+            if (!published) publishText();
+            else textTimer ??= setTimeout(publishText, 80);
+          },
+          onTextReset: characters => { if (!ended && characters) { assistant.content[0].text = assistant.content[0].text.slice(0, -characters); publishText(); } },
           onStep: step => { if (!ended) { turn.activeTool = step.state === 'started' ? step.name : undefined; if (step.state === 'completed' && step.verified === true) turn.verifiedWrites = (turn.verifiedWrites || 0) + 1; this.log({ type: 'agent-tool-step', ...step }); this.save(); } }
         });
         finish('completed');
@@ -333,17 +365,28 @@ class AgentMock {
     const t = this.find(input), encoder = new TextEncoder();
     if (!t) return response({ message: 'Notion 本地对话不存在。' }, 404);
     if (!mayUseRecord(t.thread, requestScope(input, meta))) return response({ message: 'Notion 本地对话不属于当前账号或工作区。' }, 403);
-    let index = Math.min(t.frames.length, Math.max(0, Number(input.cursor) || 0)), timer, controller, ended = false;
-    const cleanup = (close = true) => { if (ended) return; ended = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); if (close) { try { controller.close(); } catch {} } };
-    const abort = () => cleanup();
-    const tick = () => {
-      if (ended) return;
-      while (index < t.frames.length) controller.enqueue(encoder.encode(JSON.stringify(t.frames[index++]) + '\n'));
-      timer = setTimeout(tick, Math.min(100, this.delayMs));
+    let index = Math.min(t.frames.length, Math.max(0, Math.trunc(Number(input.cursor) || 0))), controller;
+    if (!readers.has(t)) readers.set(t, new Set());
+    const listeners = readers.get(t);
+    const cleanup = () => {
+      listeners.delete(deliver);
+      signal?.removeEventListener('abort', abort);
     };
-    const stream = new ReadableStream({ start(c) { controller = c; }, cancel() { cleanup(false); } });
-    signal?.addEventListener('abort', abort, { once: true });
-    if (signal?.aborted) abort(); else tick();
+    const abort = () => { cleanup(); controller.close(); };
+    const deliver = () => {
+      while (index < t.frames.length && controller.desiredSize > 0) {
+        controller.enqueue(encoder.encode(JSON.stringify(t.frames[index++]) + '\n'));
+      }
+    };
+    const stream = new ReadableStream({
+      start(c) {
+        controller = c;
+        if (signal?.aborted) return abort();
+        listeners.add(deliver);
+        signal?.addEventListener('abort', abort, { once: true });
+      },
+      pull: deliver, cancel: cleanup
+    });
     return new Response(stream, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } });
   }
   status() { return { threads: this.threads.size, completed: this.completed, stopped: this.stopped, failed: this.failed, active: [...this.threads.values()].filter(t => t.stop).length }; }

@@ -21,11 +21,15 @@ function visibleWorkspace() {
   });
 }
 
-function launchTiming(start, now = Date.now) {
+function launchTiming(start, now = Date.now, onMark = () => {}) {
   const initial = now(), fromLauncher = Number.isSafeInteger(start) && start > 0 && initial >= start && initial - start <= 600000;
   const origin = fromLauncher ? start : initial - Math.round(process.uptime() * 1000);
   const metrics = { fromLauncher };
-  const mark = key => { metrics[key] ??= Math.max(0, now() - origin); };
+  const mark = key => {
+    if (metrics[key] != null) return;
+    metrics[key] = Math.max(0, now() - origin);
+    try { onMark({ ...metrics }); } catch { /* Diagnostics must not block startup. */ }
+  };
   return {
     metrics,
     shown() { mark('windowMs'); },

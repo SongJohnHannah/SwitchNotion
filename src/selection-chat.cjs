@@ -77,6 +77,7 @@ function setupSelectionChat({ ipcMain, isWorkspaceContents, provider }) {
     if (action === 'pause' || action === 'resume') {
       const active = chat.generation;
       if (!active || active.controller.signal.aborted) return { ok: false };
+      if (action === 'pause') active.flush();
       active.paused = action === 'pause';
       if (!active.paused) {
         const buffered = active.buffered;
@@ -93,10 +94,16 @@ function setupSelectionChat({ ipcMain, isWorkspaceContents, provider }) {
 
     question = question.trim();
     const controller = new AbortController(), { signal } = controller;
-    let answer = '';
+    let answer = '', queued = '', flushTimer;
     const generation = { controller, paused: false, buffered: '', emit(delta) {
-      answer += delta;
       senderFrame.send(deltaChannel, token, delta);
+      answer += delta;
+    }, flush() {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+      const delta = queued;
+      queued = '';
+      if (delta && !signal.aborted) generation.emit(delta);
     } };
     chat.generation = generation;
     const waitForResume = async () => {
@@ -128,19 +135,28 @@ function setupSelectionChat({ ipcMain, isWorkspaceContents, provider }) {
       })) {
         signal.throwIfAborted();
         if (generation.paused) generation.buffered += delta;
-        else generation.emit(delta);
+        else if (!answer) generation.emit(delta);
+        else {
+          queued += delta;
+          // Preserve the first token, then bound IPC and React updates.
+          flushTimer ??= setTimeout(() => {
+            try { generation.flush(); } catch { controller.abort(); }
+          }, 32);
+        }
       }
+      generation.flush();
       await waitForResume();
       signal.throwIfAborted();
       if (!answer.trim()) return { ok: false, error: 'DeepSeek 没有返回文字，请重试。' };
       remember();
       return { ok: true };
     } catch (error) {
+      try { generation.flush(); } catch { controller.abort(); }
       await waitForResume();
       if (signal.aborted) { remember(); return { ok: true, stopped: true }; }
       const message = error?.message || '';
       return { ok: false, error: /^DeepSeek |^请先在本地 deepseek-api-key\.txt/.test(message) ? message : 'AI 回复中断，请检查模型配置或网络后重试。' };
-    } finally { chat.generation = null; }
+    } finally { clearTimeout(flushTimer); chat.generation = null; }
   });
 
   return { get active() { return [...conversations.values()].some(chat => chat.generation); } };

@@ -41,7 +41,9 @@ export async function waitForRuntime({ root, pid, timeoutMs = 15000, requireVisi
     try {
       const info = JSON.parse(fs.readFileSync(path.join(root, 'control.json'), 'utf8'));
       if (info.pid === pid) {
-        const response = await fetchImpl(`http://127.0.0.1:${info.port}/status`, { headers: { authorization: `Bearer ${info.token}` }, signal: AbortSignal.timeout(3000) });
+        const response = await fetchImpl(`http://127.0.0.1:${info.port}/status`, {
+          headers: { authorization: `Bearer ${info.token}`, 'x-notion-switch-startup': '1' }, signal: AbortSignal.timeout(3000)
+        });
         if (response.ok) {
           const status = await response.json();
           onObservation({ state: 'status', pid, reportedPid: status.pid, ready: !!status.appReady,

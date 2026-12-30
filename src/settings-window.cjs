@@ -36,7 +36,7 @@ function setupSettings({ root, platform = createDesktopPlatform(), openNotion, i
     finally { constructingSettings = false; }
   } });
   const isTaskBusy = isBusy;
-  isBusy = () => isTaskBusy() || collection.service.active > 0 || mediaTranscripts.pending > 0 || mediaTranscripts.ocr.pending > 0 || mediaTranscripts.ocr.preparing || speech.preparing || speech.provider.status().busy || speech.provider.leases > 0 || speech.native?.activeRecordings > 0;
+  isBusy = () => isTaskBusy() || collection.status().active > 0 || mediaTranscripts.pending > 0 || mediaTranscripts.ocr.pending > 0 || mediaTranscripts.ocr.preparing || speech.preparing || speech.provider.status().busy || speech.provider.leases > 0 || speech.native?.activeRecordings > 0;
   app.on('will-quit', () => speech.close());
   const login = new LoginService({ root, platform, isBusy, onRestart: () => setTimeout(() => app.quit(), 300), getTargetLoginStatus: async () => {
     await app.whenReady();

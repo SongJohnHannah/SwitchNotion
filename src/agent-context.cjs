@@ -134,6 +134,18 @@ function compact(messages, checkpoint, { force = false, aggressive = false, tool
 function emptyCheckpoint(operationScope, task) {
   return { version: 1, operationScope, task, receipts: [], pending: [], compactions: 0 };
 }
+function collectJournalRecord(receipts, file, record) {
+  if (!writeTools.has(record.name) || !record.workspace_id) return;
+  for (const [operationScope, matches] of receipts) {
+    const scope = operationScope + ':' + record.workspace_id;
+    // Older page writes have no scope field. Always verify the filename against the scoped request.
+    if (record.operation_scope && record.operation_scope !== scope) continue;
+    const expected = record.request ? digest({ workspaceId: record.workspace_id, operationScope: scope, name: record.name, target: record.target, args: record.intended, ...record.request }) : createHash('sha256').update(scope + '\n' + JSON.stringify({ name: record.name, id: record.page_id, args: record.intended })).digest('hex');
+    if (file !== (record.request ? 'content-' : '') + expected + '.json') continue;
+    matches.push(receipt(record.name, record.intended, { ...record.response, ...record.result, operation_id: record.operation_id || expected, workspace_id: record.workspace_id, verified: record.status === 'verified', ...(record.status !== 'verified' ? { error: '此前写入结果未确定，请先读取检查。' } : {}) }));
+    break;
+  }
+}
 function journalReceipts(root, scopes) {
   const receipts = new Map(scopes.map(scope => [scope, []]));
   const directory = path.join(root, 'write-journal');
@@ -141,19 +153,40 @@ function journalReceipts(root, scopes) {
   for (const file of fs.readdirSync(directory).filter(f => f.endsWith('.json'))) {
     try {
       const record = JSON.parse(fs.readFileSync(path.join(directory, file), 'utf8'));
-      if (!writeTools.has(record.name) || !record.workspace_id) continue;
-      for (const [operationScope, matches] of receipts) {
-        const scope = operationScope + ':' + record.workspace_id;
-        // Older page writes have no scope field. Always verify the filename against the scoped request.
-        if (record.operation_scope && record.operation_scope !== scope) continue;
-        const expected = record.request ? digest({ workspaceId: record.workspace_id, operationScope: scope, name: record.name, target: record.target, args: record.intended, ...record.request }) : createHash('sha256').update(scope + '\n' + JSON.stringify({ name: record.name, id: record.page_id, args: record.intended })).digest('hex');
-        if (file !== (record.request ? 'content-' : '') + expected + '.json') continue;
-        matches.push(receipt(record.name, record.intended, { ...record.response, ...record.result, operation_id: record.operation_id || expected, workspace_id: record.workspace_id, verified: record.status === 'verified', ...(record.status !== 'verified' ? { error: '此前写入结果未确定，请先读取检查。' } : {}) }));
-        break;
-      }
+      collectJournalRecord(receipts, file, record);
     } catch {}
   }
   return receipts;
+}
+
+// Only a continued task needs the journal. Keep the UI responsive and limit disk
+// concurrency even when years of receipts share the same directory.
+async function reconcileCheckpointAsync(root, checkpoint, signal) {
+  const directory = path.join(root, 'write-journal');
+  signal?.throwIfAborted();
+  let files;
+  try { files = await fs.promises.readdir(directory); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    files = [];
+  }
+  const receipts = new Map([[checkpoint.operationScope, []]]);
+  files = files.filter(file => file.endsWith('.json'));
+  const batchSize = 8;
+  for (let i = 0; i < files.length; i += batchSize) {
+    signal?.throwIfAborted();
+    const batch = files.slice(i, i + batchSize);
+    const records = await Promise.all(batch.map(file =>
+      fs.promises.readFile(path.join(directory, file), { encoding: 'utf8', signal })));
+    for (const [index, data] of records.entries()) {
+      let record;
+      try { record = JSON.parse(data); } catch { continue; }
+      if (record) collectJournalRecord(receipts, batch[index], record);
+    }
+  }
+  signal?.throwIfAborted();
+  mergeReceipts(checkpoint, receipts.get(checkpoint.operationScope));
+  return checkpoint;
 }
 function recoverCheckpoint(root, operationScope, task) {
   const checkpoint = emptyCheckpoint(operationScope, task);
@@ -181,4 +214,4 @@ function reconcileCheckpoint(root, checkpoint) {
   reconcileCheckpoints(root, [checkpoint]);
   return checkpoint;
 }
-module.exports = { compact, receipt, checkpointData, emptyCheckpoint, recoverCheckpoint, reconcileCheckpoint, reconcileCheckpoints, dataMessage, contextMemory, reference, textContent, digest, publicReceipt, estimateTokens, contextTokens };
+module.exports = { compact, receipt, checkpointData, emptyCheckpoint, recoverCheckpoint, reconcileCheckpoint, reconcileCheckpointAsync, reconcileCheckpoints, dataMessage, contextMemory, reference, textContent, digest, publicReceipt, estimateTokens, contextTokens };

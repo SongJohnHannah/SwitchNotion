@@ -38,7 +38,10 @@ test('selection menu ignores unrelated changes and stops watching text while cha
     toString() { reads++; return '正文'; } };
   const document = {
     documentElement: { dataset: { notionSwitchSelectionChatReady: '1' } },
-    addEventListener(name, fn) { events[name] = fn; },
+    addEventListener(name, fn) {
+      const previous = events[name];
+      events[name] = event => { previous?.(event); fn(event); };
+    },
     querySelectorAll(selector) { scans++; return selector.includes('notion-text-action-menu') ? [menu] : []; },
     querySelector() { return host; },
     createTreeWalker() {
@@ -57,7 +60,11 @@ test('selection menu ignores unrelated changes and stops watching text while cha
   });
   const flush = () => frames.splice(0).forEach(fn => fn());
   const mutate = () => observe([{ type: 'childList', target: other, addedNodes: [new Node()] }]);
-  events.selectionchange(); flush();
+  events.pointerdown({ type: 'pointerdown', button: 0, isTrusted: true, target: page });
+  for (let i = 0; i < 60; i++) { events.selectionchange(); flush(); }
+  assert.equal(scans, 0);
+  assert.equal(reads, 0);
+  events.pointerup(); flush();
   assert.ok(item?.isConnected);
   const initialScans = scans, initialReads = reads;
   for (let i = 0; i < 60; i++) { mutate(); flush(); }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { prepareRuntime, acceptRuntime, rollbackRuntime, previousRuntime, updateStatus } from '../scripts/runtime-update.mjs';
 import platformModule from '../src/platform/index.cjs';
 import adapter from '../src/macos-adapter-loader.cjs';
@@ -63,6 +64,55 @@ test('Mac snapshots load with either an English or Chinese process locale', t =>
     assert.equal(hook, path.join(f.root, 'adapters', prepared.adapterHash, 'src', 'desktop-hook.cjs'));
   }
 });
+test('Mac startup packs follow verified snapshots, reuse unchanged bytes and roll back without signing', t => {
+  const f = fixture(t), src = path.dirname(f.hook);
+  fs.copyFileSync('src/startup-pack.cjs', path.join(src, 'startup-pack.cjs'));
+  const edit = version => fs.writeFileSync(path.join(src, 'feature.cjs'), `module.exports = [${version}, __dirname, require('./nested.cjs')];`);
+  fs.writeFileSync(path.join(src, 'nested.cjs'), 'module.exports = "快速"');
+  edit(1);
+  const first = prepareRuntime(f);
+  assert.match(first.startupPackHash, /^[a-f0-9]{64}$/);
+  acceptRuntime(f);
+  const signed = bundleBytes(f.resourcesPath);
+  const current = () => {
+    const hook = adapter.resolveMacAdapter(f), dir = path.dirname(hook), load = createRequire(hook);
+    return { dir, load, file: path.join(dir, '../startup.cjs.gz'), mount: () => load('./startup-pack.cjs').mount(f.root, dir) };
+  };
+  function check(version) {
+    const { load, dir, mount } = current(), pack = mount();
+    assert.ok(pack);
+    try {
+      for (const name of ['./feature.cjs', './nested.cjs']) delete load.cache[load.resolve(name)];
+      assert.deepEqual(load('./feature.cjs'), [version, dir, '快速']);
+      assert.equal(pack.hits, 2);
+    } finally { pack.close(); }
+  }
+  check(1);
+  const original = current();
+  fs.utimesSync(original.file, 100, 100);
+  const reused = prepareRuntime(f);
+  assert.equal(reused.updateStatus, 'current');
+  assert.equal(reused.startupPackHash, first.startupPackHash);
+  assert.equal(fs.statSync(original.file).mtimeMs, 100000);
+  fs.writeFileSync(original.file, 'corrupt');
+  assert.equal(original.mount(), null);
+  delete original.load.cache[original.load.resolve('./feature.cjs')];
+  assert.equal(original.load('./feature.cjs')[0], 1);
+  assert.equal(prepareRuntime(f).updateStatus, 'current');
+  check(1);
+  edit(2);
+  const second = prepareRuntime(f);
+  assert.equal(second.signaturePreserved, true);
+  assert.notEqual(second.startupPackHash, first.startupPackHash);
+  assert.equal(original.mount(), null);
+  check(2);
+  acceptRuntime(f);
+  rollbackRuntime(f);
+  check(1);
+  assert.equal(f.signingCalls(), 1);
+  assert.deepEqual(bundleBytes(f.resourcesPath), signed);
+});
+
 test('Mac adapter updates preserve every signed bundle byte, load the selected verified snapshot and support rollback', t => {
   const f = fixture(t), first = prepareRuntime(f); acceptRuntime(f);
   const signed = bundleBytes(f.resourcesPath), firstHook = adapter.resolveMacAdapter(f);

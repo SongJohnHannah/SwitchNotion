@@ -7,6 +7,8 @@ const platform = require('./platform/index.cjs').createDesktopPlatform();
 const { initializeRuntime, disableBuiltinUpdates } = require('./runtime-bootstrap.cjs');
 const root = initializeRuntime({ app, dialog, platform });
 if (!root) return;
+const hookStartMs = Math.round(process.uptime() * 1000);
+const startupPack = require('./startup-pack.cjs').mount(root, __dirname);
 const smartLaunch = require('./notion-smart-launch.cjs');
 const mediaEnabled = smartLaunch.supported() && process.env.NOTION_SWITCH_SMART_DIRECT === '1';
 const smartRunId = process.env.NOTION_SWITCH_SMART_RUN_ID;
@@ -24,7 +26,7 @@ const { NativeMock, json } = require('./native-mock.cjs');
 const { NativeWriter } = require('./native-writer.cjs');
 const { createInlineReferenceReader } = require('./inline-references.cjs');
 const { adaptResponse } = require('./compat/response.cjs');
-const { assetCacheRevision, startAssetCache } = require('./asset-cache.cjs');
+const { assetCacheRevision, startAssetCache, upstreamAssetRequest } = require('./asset-cache.cjs');
 const { localRecords } = require('./local-records.cjs');
 const { ProviderRouter } = require('./provider.cjs');
 const { WebSources } = require('./web-sources.cjs');
@@ -70,7 +72,9 @@ const { MeetingNativeBridge } = require('./meeting-summary-native.cjs');
 const { MeetingSummaryService } = require('./meeting-summary.cjs');
 const { MeetingRecordings } = require('./meeting-recordings.cjs');
 const { uuid } = require('./native-context.cjs');
+startupPack?.close();
 const logFile = path.join(root, 'events.jsonl');
+const importsDoneMs = Math.round(process.uptime() * 1000);
 const log = event => fs.appendFileSync(logFile, JSON.stringify({ time: new Date().toISOString(), ...event }) + '\n');
 let mediaFallbackAt = 0;
 const mediaEvents = new Map();
@@ -97,11 +101,12 @@ app.setAsDefaultProtocolClient = () => false;
 app.removeAsDefaultProtocolClient = () => false;
 platform.configureAppIdentity(app);
 
-const provider = new ProviderRouter({ root });
+const provider = new ProviderRouter({ root, onTiming: timing => log({ type: 'provider-timing', ...timing }) });
 const webSources = new WebSources({ root, fetchJson: (url, options) => provider.fetchImpl(url, options),
   deepseekKey: () => { try { const config = provider.config(); return config.mode === 'deepseek' ? provider.key(config) : ''; } catch { return ''; } } });
 const memory = new WorkspaceMemory({ root });
-const timing = require('./launch-timing.cjs').launchTiming(Number(process.env.NOTION_SWITCH_STARTED_MS));
+const timing = require('./launch-timing.cjs').launchTiming(Number(process.env.NOTION_SWITCH_STARTED_MS), Date.now,
+  metrics => log({ type: 'launch-timing', ...metrics }));
 delete process.env.NOTION_SWITCH_STARTED_MS;
 const { openNotion, findMain } = setupNotionWindows({ app, BrowserWindow, platform, isSettings });
 app.on('browser-window-created', (_event, win) => {
@@ -248,7 +253,7 @@ async function route(request, passthrough, ses) {
   const upstream = passthrough;
   passthrough = async req => {
     let response = await upstream(req);
-    if (nativeSpeech.enabled && nativeSpeech.endpoint && isNotion(url.hostname) && ['content-security-policy', 'content-security-policy-report-only'].some(name => response.headers.has(name))) {
+    if (isNotion(url.hostname) && ['content-security-policy', 'content-security-policy-report-only'].some(name => response.headers.has(name)) && nativeSpeech.enabled && nativeSpeech.endpoint) {
       const headers = new Headers(response.headers);
       for (const name of ['content-security-policy', 'content-security-policy-report-only']) if (headers.has(name)) headers.set(name, loopbackCsp(headers.get(name), nativeSpeech.endpoint));
       for (const name of ['content-length', 'content-encoding']) headers.delete(name);
@@ -452,7 +457,8 @@ function install(ses) {
   const workspaceRoute = async (request, normal) => {
     await cache.ready;
     const upstream = req => {
-      if (cache.reuseHttp || !['GET', 'HEAD'].includes(req.method) || !isNotion(new URL(req.url).hostname)) return normal(req);
+      if (cache.reuseHttp || cache.canReuseAsset(req)) return normal(platform.id === 'win32' ? upstreamAssetRequest(req) : req);
+      if (!['GET', 'HEAD'].includes(req.method) || !isNotion(new URL(req.url).hostname)) return normal(req);
       return normal(new Request(req, { cache: 'no-store' }));
     };
     return route(request, req => media.handle(req, ses, upstream), ses);
@@ -516,12 +522,17 @@ const server = http.createServer(async (req, res) => {
   if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(403).end(); return; }
   res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store');
   if (req.url === '/status' && req.method === 'GET') {
-    const state = mock.status(), speechBusy = settings.speech.provider.leases > 0 || settings.speech.provider.status().busy || nativeSpeech.connections.size > 0;
     const windows = BrowserWindow.getAllWindows().map(win => ({
       visible: win.isVisible(), minimized: win.isMinimized(), destroyed: win.isDestroyed(), quickSearch: isQuickSearch(win)
     }));
+    // Startup polls need no conversation history, credentials or GPU session.
+    if (req.headers['x-notion-switch-startup'] === '1') {
+      res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), windows }));
+      return;
+    }
+    const state = mock.status(), speechBusy = settings.speech.provider.leases > 0 || settings.speech.provider.status().busy || nativeSpeech.connections.size > 0;
     res.end(JSON.stringify({ pid: process.pid, appReady: app.isReady(), windows, ...state, launchTiming: timing.metrics,
-      activeTurns: state.activeTurns + activePageTranslations + (selectionChat.active ? 1 : 0) + nativeWriter.active + databaseBuild.active + databaseWizard.service.active + calendarWrites.active + autofill.active + (speechBusy ? 1 : 0) + meetingSummaries.active + recordings.active + backgroundAgents.active + (settings.mediaTranscripts?.pending || 0) + (settings.mediaTranscripts?.ocr?.pending || 0) + (settings.mediaTranscripts?.ocr?.preparing ? 1 : 0) + (settings.collection?.service.active || 0), nativeWriter: { active: nativeWriter.active }, databaseWizard: { active: databaseWizard.service.active, available: databaseWizard.service.available }, calendarWrites: { active: calendarWrites.active, available: calendarWrites.available }, databaseBuild: { active: databaseBuild.active, available: databaseBuild.available }, autofill: { active: autofill.active, available: autofill.available }, collection: settings.collection?.status(), meetingSummaries: meetingSummaries.status(), meetingContexts: meetingBridge.contexts.length,
+      activeTurns: state.activeTurns + activePageTranslations + (selectionChat.active ? 1 : 0) + nativeWriter.active + databaseBuild.active + databaseWizard.service.active + calendarWrites.active + autofill.active + (speechBusy ? 1 : 0) + meetingSummaries.active + recordings.active + backgroundAgents.active + (settings.mediaTranscripts?.pending || 0) + (settings.mediaTranscripts?.ocr?.pending || 0) + (settings.mediaTranscripts?.ocr?.preparing ? 1 : 0) + (settings.collection?.status().active || 0), nativeWriter: { active: nativeWriter.active }, databaseWizard: { active: databaseWizard.service.active, available: databaseWizard.service.available }, calendarWrites: { active: calendarWrites.active, available: calendarWrites.available }, databaseBuild: { active: databaseBuild.active, available: databaseBuild.available }, autofill: { active: autofill.active, available: autofill.available }, collection: settings.collection?.status(), meetingSummaries: meetingSummaries.status(), meetingContexts: meetingBridge.contexts.length,
       compatibility, notion: workspace.status(), settings: settings.status(), speech: { ...settings.speech.status(), native: nativeSpeech.status() } }));
   }
   else if (['/speech/check', '/selection/check'].includes(req.url) && req.method === 'POST') {
@@ -592,4 +603,5 @@ server.listen(0, '127.0.0.1', () => {
 });
 app.whenReady().then(() => { install(session.defaultSession); log({ type: 'native-app-ready', electron: process.versions.electron }); });
 app.on('will-quit', () => { recordings.close(); meetingSummaries.close(); nativeSpeech.close(); server.close(); log({ type: 'prototype-quit' }); });
-log({ type: 'hook-loaded', originalStartupContinues: true });
+log({ type: 'hook-loaded', originalStartupContinues: true, hookStartMs, packedModules: startupPack?.hits ?? 0,
+  importsMs: importsDoneMs - hookStartMs, initMs: Math.round(process.uptime() * 1000) - importsDoneMs });

@@ -7,6 +7,20 @@ import cache from '../src/asset-cache.cjs';
 const { assetCacheRevision, prepareAssetCache, startAssetCache } = cache;
 const metadata = { version: '7.41.0', sourceHash: 'a'.repeat(64), adapterHash: 'b'.repeat(64) };
 
+test('renderer reloads allow ordinary upstream HTTP caching only for fingerprinted public assets', () => {
+  const url = 'https://app.notion.com/_assets/34706-9f9a53675c2a1868.js';
+  const request = new Request(url, { cache: 'reload', headers: { 'cache-control': 'no-cache', pragma: 'no-cache', accept: '*/*' } });
+  const upstream = cache.upstreamAssetRequest(request);
+  assert.equal(upstream.cache, 'default');
+  assert.equal(upstream.headers.has('pragma'), false);
+  assert.equal(upstream.headers.has('cache-control'), false);
+  assert.equal(upstream.headers.get('accept'), '*/*');
+  assert.equal(request.headers.get('pragma'), 'no-cache');
+  for (const other of [new Request(url + '?x=1'), new Request(url.replace('app.', 'www.')), new Request(url, { method: 'POST' }),
+    new Request(url, { headers: { range: 'bytes=0-10' } }), new Request('https://app.notion.com/_assets/app.js'),
+    new Request('https://app.notion.com/api/v3/getThreadTranscript')]) assert.equal(cache.upstreamAssetRequest(other), other);
+});
+
 function fixture(t) {
   const parent = path.resolve('.notion-switch');
   fs.mkdirSync(parent, { recursive: true });
@@ -149,4 +163,26 @@ test('a slow clear releases navigation while cache reuse stays disabled until th
   assert.equal(f.events.at(-1).type, 'prototype-asset-cache-cleared');
   await f.run(f.session());
   assert.equal(f.events.at(-1).type, 'prototype-asset-cache-retained');
+});
+
+test('a Windows adapter refresh can reuse only immutable assets while service worker cleanup is pending', async t => {
+  const f = fixture(t), session = f.session();
+  await f.run(session);
+  f.writePrepared({ ...metadata, adapterHash: 'c'.repeat(64) });
+  const clear = Promise.withResolvers();
+  session.clearStorageData = () => clear.promise;
+  const cache = startAssetCache({ whenReady: Promise.resolve(), session, profile: f.profile,
+    revision: assetCacheRevision(f.root), log() {}, waitMs: 1, preserveHttpOnAdapterChange: true });
+  await cache.ready;
+  const url = 'https://app.notion.com/_assets/34706-9f9a53675c2a1868.js';
+  assert.equal(cache.reuseHttp, false);
+  assert.equal(cache.canReuseAsset(new Request(url)), true);
+  for (const other of [new Request(url + '?x'), new Request(url, { method: 'POST' }),
+    new Request('https://app.notion.com/api/v3/getThreadTranscript'), new Request('https://app.notion.com/')]) {
+    assert.equal(cache.canReuseAsset(other), false);
+  }
+  clear.reject(Error('failed cleanup'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cache.canReuseAsset(new Request(url)), false);
+  assert.equal(cache.reuseHttp, false);
 });

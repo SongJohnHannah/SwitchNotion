@@ -64,7 +64,7 @@ test('Mac startup activates the authenticated windowless process and still requi
   fs.mkdirSync(path.resolve('.notion-switch'), { recursive: true });
   const root = fs.mkdtempSync(path.resolve('.notion-switch/test-mac-activation-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const pid = 123, token = 'a'.repeat(64), headers = { authorization: 'Bearer ' + token };
+  const pid = 123, token = 'a'.repeat(64), headers = { authorization: 'Bearer ' + token, 'x-notion-switch-startup': '1' };
   fs.writeFileSync(path.join(root, 'control.json'), JSON.stringify({ pid, port: 32123, token }));
   let windows = [], activations = 0, probes = 0;
   const fetchImpl = runtimeModule.macRuntimeHealthFetch({ pid, fetchImpl: async (url, options) => {

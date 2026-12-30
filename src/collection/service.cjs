@@ -4,7 +4,7 @@ const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter, once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
-const { defaults, preferences, destination, extractUrls, selectedNodes, mediaKinds, atomicJson, hash, layoutNodes, recoverTitle } = require('./model.cjs');
+const { defaults, preferences, readPreferences, destination, extractUrls, selectedNodes, mediaKinds, atomicJson, hash, layoutNodes, recoverTitle } = require('./model.cjs');
 const { CollectionBinaries } = require('./binaries.cjs');
 const { CollectionBrowser } = require('./browser.cjs');
 const { CollectionMedia } = require('./media.cjs');
@@ -39,12 +39,8 @@ class CollectionService extends EventEmitter {
     this.settings = preferences(); this.jobs = new Map(); this.queue = []; this.processingQueue = []; this.downloading = null; this.running = null;
     this.destinationRevision = 0;
     this.downloadTask = null; this.processingTask = null; this.mediaIdleTask = null; this.pauseTask = null; this.pausing = false; this.closed = false; this.lastError = ''; this.preparing = false;
-    if (fs.existsSync(this.settingsFile)) try {
-      const saved = JSON.parse(fs.readFileSync(this.settingsFile, 'utf8')), value = saved.settings || saved;
-      // The old processing options did not expose a persistent OCR off switch.
-      if ((saved.version === undefined || saved.version === 1) && value.denseOcr === false) delete value.denseOcr;
-      if (saved.platform && saved.platform !== process.platform) { value.browserExecutable = ''; value.browserProfile = ''; value.outputDirectory = ''; }
-      this.settings = preferences(value);
+    try {
+      this.settings = readPreferences(this.settingsFile);
     } catch { this.configError = '收集配置无法读取，已保留原文件，请检查后恢复。'; }
     this.binaries = binaries || new CollectionBinaries({ root, getProxy: () => this.settings.proxy });
     this.browser = browser || new CollectionBrowser({ root, getSettings: () => this.settings, binaries: this.binaries });

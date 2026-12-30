@@ -30,7 +30,7 @@ class SettingsService {
     this.memory = memory || new WorkspaceMemory({ root });
     this.extensions = extensions;
     this.backgroundAgents = backgroundAgents; this.transfer = transfer;
-    this.queue = Promise.resolve(); this.health = new Map();
+    this.queue = Promise.resolve(); this.providerQueue = Promise.resolve(); this.health = new Map();
   }
   async profiles() {
     const file = path.join(this.root, registryName);
@@ -207,7 +207,11 @@ class SettingsService {
         return { ok: false, error: safe ? message : preference ? '设置保存失败，请检查本机配置目录后重试。' : '操作未完成，请检查网络和 API Key 后重试。' };
       }
     };
-    const next = this.queue.then(job); this.queue = next.catch(() => {}); return next;
+    // Keep all writes to provider.local.json ordered, without making a menu
+    // wait for unrelated workspace, network or API connectivity checks.
+    const queue = ['deepseek.thinking', 'deepseek.thinking.save', 'deepseek.preferences.save', 'deepseek.save'].includes(action)
+      ? 'providerQueue' : 'queue';
+    const next = this[queue].then(job); this[queue] = next.catch(() => {}); return next;
   }
   saveWebSources(input) { return this.webSources.save(input); }
   testWebSources(input) { return this.webSources.test(input); }

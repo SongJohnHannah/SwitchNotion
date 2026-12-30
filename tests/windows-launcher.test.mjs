@@ -32,6 +32,7 @@ test('a ready but hidden Windows app is explicitly opened before launch validati
         assert.equal(url, 'http://127.0.0.1:12345/notion/open');
         visible = true; activations++; return new Response('{"opened":true}');
       }
+      assert.equal(options.headers['x-notion-switch-startup'], '1');
       return new Response(JSON.stringify({ pid: 123, appReady: true, windows: [{ visible, destroyed: false }] }));
     } });
   assert.equal(ready, true, 'a healthy hidden app must be surfaced instead of being rolled back');

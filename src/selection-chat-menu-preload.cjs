@@ -17,6 +17,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
   const containsTarget = (element, target) => target instanceof Node && element?.contains(target);
   let anchor, item, quote, frame, pending, chat;
   let recheckAnchor = false;
+  let dragging = false;
 
   function notice(message) {
     const status = document.createElement('div');
@@ -106,6 +107,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
 
   function refresh() {
     frame = undefined;
+    if (dragging && !pending && !chat) return;
     if (chat && !chat.host.isConnected) {
       void ipcRenderer.invoke(request, 'close', chat.token).catch(() => {});
       chat = undefined;
@@ -257,6 +259,9 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
   }, true);
 
   function preserveSelection(event) {
+    if (event.type === 'pointerdown' && event.isTrusted) {
+      dragging = !chat && !pending && event.button === 0 && !!event.target?.closest?.(pageSelector);
+    }
     if (chat && event.isTrusted && event.type === 'pointerdown') chat.replyPointer = undefined;
     if ((pending && event.isTrusted) || containsTarget(item, event.target)) {
       event.preventDefault();
@@ -269,6 +274,14 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     }
   }
   window.addEventListener('pointerdown', preserveSelection, true);
+  function finishDrag() {
+    if (!dragging) return;
+    dragging = false;
+    schedule();
+  }
+  window.addEventListener('pointerup', finishDrag, true);
+  window.addEventListener('pointercancel', finishDrag, true);
+  window.addEventListener('blur', finishDrag);
   window.addEventListener('mousedown', preserveSelection, true);
   window.addEventListener('pointerdown', allowChatCommand, true);
   window.addEventListener('copy', event => {
@@ -304,7 +317,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
   }, true);
 
   document.addEventListener('selectionchange', () => {
-    if (!chat && !pending) schedule();
+    if (!dragging && !chat && !pending) schedule();
   });
   new MutationObserver(records => {
     // Streaming replies and unrelated page updates need no selection work.
@@ -313,6 +326,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
       if (!chat.host.isConnected) schedule();
       return;
     }
+    if (dragging) return;
     if (pending || (item && (!item.isConnected || !anchor.isConnected))) return schedule();
     if (!item && window.getSelection()?.isCollapsed) return;
     for (const record of records) {

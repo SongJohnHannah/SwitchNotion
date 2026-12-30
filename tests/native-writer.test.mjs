@@ -89,6 +89,14 @@ test('Continue runWriter is intercepted instead of falling through to the credit
   assert.deepEqual(f.forwarded, []);
 });
 
+test('native Continue limits preview snapshots without truncating the saved text', async t => {
+  const f = fixture(t, { async *generate() { for (let i = 0; i < 400; i++) yield '继续'; } });
+  assert.equal((await f.run()).value.status, 'edited');
+  assert.deepEqual(f.blocks.get(ANCHOR).properties.title, [['继续'.repeat(400)]]);
+  const { frames } = f.writer.events.threads.get(THREAD);
+  assert.ok(frames.length < 20, `emitted ${frames.length} previews`);
+});
+
 test('native Continue reads nearby context, calls the model, saves at the cursor and returns the native JSON record map', async t => {
   const f = fixture(t), result = await f.run();
   assert.equal(result.value.status, 'edited'); assert.equal(result.value.acknowledgment, '续写已保存。');

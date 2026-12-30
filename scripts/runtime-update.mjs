@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import platformModule from '../src/platform/index.cjs';
 import macRuntime from '../src/platform/macos-runtime.cjs';
 import macAdapter from '../src/macos-adapter-loader.cjs';
+import startupPack from '../src/startup-pack.cjs';
 import { inspectInstallation, installedElectronVersion } from './desktop-compat.mjs';
 import { prependToEntry, assertSourceUnchanged } from './asar.mjs';
 
@@ -83,13 +84,13 @@ function windowsBrandingMatches(root, runtimeLayout, files) {
     return false;
   }
 }
-function readAdapterTree(dir, entries) {
+function readAdapterTree(dir, entries, base = dir) {
   const files = new Map();
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const file = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) throw Error('接管组件目录含链接。');
-    if (entry.isDirectory()) files.set(entry.name, readAdapterTree(file, entries));
-    else if (entries) entries.push({ file, parent: files, name: entry.name });
+    if (entry.isDirectory()) files.set(entry.name, readAdapterTree(file, entries, base));
+    else if (entries) entries.push({ file, relative: path.relative(base, file), parent: files, name: entry.name });
     else files.set(entry.name, fs.readFileSync(file));
   }
   return files;
@@ -111,7 +112,7 @@ function readAdapter(sourceProject, collect = false, snapshot = adapterSource(so
     // the upstream pages and scripts stored in Electron's HTTP cache.
     const relative = name.split(path.sep).join('/');
     if (!/^src\/(?:collection|settings|speech\/windows-operator)\//.test(relative) &&
-        !/^src\/(?:agent-runtime|provider|native-page-translation|notion-routing)\.cjs$/.test(relative)) {
+        !/^src\/(?:agent-runtime|agent-mock|agent-context|native-mock|startup-pack|provider|native-writer|native-page-translation|notion-routing|selection-chat|selection-chat-menu-preload|settings-service|settings-window|document-content)\.cjs$/.test(relative)) {
       assets.update(name).update(bytes);
     }
   }
@@ -120,19 +121,92 @@ function readAdapter(sourceProject, collect = false, snapshot = adapterSource(so
 }
 export function adapterHash(sourceProject) { return readAdapter(sourceProject).adapterHash; }
 
-async function loadEntries(entries) {
+// On a cold Windows disk, hundreds of scattered reads dominate an edit.
+// Keep one sequential copy of the last source tree. Only directory entries
+// from disk, never the cache, determine the paths to install.
+// Each run still enumerates both trees and hashes the actual staged bytes.
+const cacheName = 'windows-adapter.cache';
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+function launchCache(root, expected) {
+  const index = new Map();
+  if (!expected) return index;
+  try {
+    const file = local(root, cacheName);
+    if (fs.statSync(file).size > 64 * 1024 * 1024) return index;
+    const pack = fs.readFileSync(file);
+    if (digest(pack) !== expected) return index;
+    let offset = pack.indexOf(10) + 1;
+    for (const [length, stamps] of JSON.parse(pack.toString('utf8', 0, offset))) {
+      const bytes = pack.subarray(offset, offset + length);
+      offset += length;
+      for (const stamp of stamps) index.set(stamp, { bytes, stamps });
+    }
+    return index;
+  } catch { return new Map(); }
+}
+
+function saveLaunchCache(root, snapshot) {
+  const temp = cacheName + '.' + randomUUID();
+  try {
+    const header = [], blocks = [];
+    // Keep file identities from the two alternating desktop directories only
+    // when their bytes matched the source. Never cache a separate old copy.
+    const offline = new Map(snapshot.offline?.map(entry => [entry.relative, entry]));
+    for (const { relative, bytes, stamp, cached } of snapshot.entries) {
+      const old = offline.get(relative);
+      const same = old?.bytes.equals(bytes) ? old.stamp : null;
+      const stamps = [...new Set([stamp, same, ...(cached?.stamps || [])].filter(Boolean))].slice(0, 3);
+      header.push([bytes.length, stamps]);
+      blocks.push(bytes);
+    }
+    const pack = Buffer.concat([Buffer.from(JSON.stringify(header) + '\n'), ...blocks]);
+    if (pack.length > 64 * 1024 * 1024) return;
+    const file = local(root, temp);
+    fs.writeFileSync(file, pack, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(file, local(root, cacheName));
+    return digest(pack);
+  } catch {
+    try { fs.unlinkSync(local(root, temp)); } catch {}
+    // Missing or locked cache files must never block launch or rollback.
+  }
+}
+
+async function loadEntries(entries, index) {
   const queue = entries.values();
   await Promise.all(Array.from({ length: 16 }, async () => {
-    for (const entry of queue) entry.bytes = await fs.promises.readFile(entry.file);
+    for (const entry of queue) {
+      const stat = await fs.promises.lstat(entry.file, { bigint: true });
+      if (!stat.isFile()) throw Error('接管组件文件类型已变化。');
+      if (stat.ino && stat.ctimeNs && stat.birthtimeNs && stat.mtimeNs) {
+        entry.stamp = [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs, stat.mtimeNs, stat.size, entry.relative].join(':');
+        entry.cached = index.get(entry.stamp);
+      }
+      entry.bytes = entry.cached?.bytes ?? await fs.promises.readFile(entry.file);
+    }
   }));
 }
 
-async function readOfflineAdapter(root) {
+async function readOfflineAdapter(root, snapshot) {
   const entries = [];
   const files = readAdapterTree(local(root, 'runtime-previous/resources/notion-switch'), entries);
-  await loadEntries(entries);
+  await loadEntries(entries, snapshot.index);
+  snapshot.offline = entries;
   for (const { parent, name, bytes } of entries) parent.set(name, bytes);
   return files;
+}
+
+async function launchSnapshot(root, sourceProject) {
+  const snapshot = adapterSource(sourceProject);
+  snapshot.index = launchCache(root, readJson(local(root, 'prepared.json'))?.launchCacheHash);
+  await loadEntries(snapshot.entries, snapshot.index);
+  return snapshot;
+}
+
+// Client updates recheck the source after staging. Re-enumerate it so an
+// intervening edit is detected without another synchronous full-tree read.
+export async function launchAdapterHash(sourceProject, root = stateRoot) {
+  if (process.platform !== 'win32') return adapterHash(sourceProject);
+  return readAdapter(sourceProject, false, await launchSnapshot(root, sourceProject)).adapterHash;
 }
 
 // Keep the synchronous updater for maintenance commands. On Windows launch,
@@ -141,15 +215,17 @@ export async function prepareRuntimeForLaunch(options = {}) {
   const platform = options.platform ?? createDesktopPlatform();
   if (platform.id !== 'win32') return prepareRuntime(options);
   platform.requireCapability('prepareRuntime');
+  const root = options.root ?? stateRoot;
   let snapshot;
   try {
-    snapshot = adapterSource(options.sourceProject ?? project);
-    await loadEntries(snapshot.entries);
+    snapshot = await launchSnapshot(root, options.sourceProject ?? project);
   } catch {
     // Use the normal error handling and rollback path if the source changed.
     return prepareRuntime(options);
   }
-  return prepareFromSource(options, snapshot);
+  const result = await prepareFromSource(options, snapshot);
+  const reads = entries => entries.filter(entry => !entry.cached).length;
+  return { ...result, sourceReads: reads(snapshot.entries), offlineReads: reads(snapshot.offline || []) };
 }
 
 // Only the offline adapter is writable. Never follow links or overwrite an
@@ -226,6 +302,23 @@ function snapshotAdapter(root, sourceProject, hash, copy) {
     // A damaged snapshot is repaired only while this runtime is stopped.
     fs.rmSync(target, { recursive: true, force: true }); fs.renameSync(temporary, target);
   } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+}
+// Publish only after verifying the snapshot. The signed Mac bundle and the
+// digest of its selected src tree stay independent of this derived cache.
+function prepareMacSnapshot(root, sourceProject, hash, copy, files, previous) {
+  snapshotAdapter(root, sourceProject, hash, copy);
+  const directory = local(root, path.join('adapters', hash));
+  if (previous?.adapterHash === hash && startupPack.readVerified(directory, previous.startupPackHash)) {
+    return previous.startupPackHash;
+  }
+  const bytes = startupPack.build(files);
+  if (!bytes) return;
+  const file = path.join(directory, startupPack.name), temp = file + '.' + randomUUID();
+  try {
+    fs.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
+  return digest(bytes);
 }
 export function previousRuntime({ root = stateRoot } = {}) {
   const current = readJson(local(root, 'prepared.json')), adapter = readJson(local(root, 'adapter-previous.json'));
@@ -304,7 +397,7 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
   }
   let stage, installed = false;
   try {
-    const { adapterHash: adapter, assetHash, files } = readAdapter(sourceProject, platform.id === 'win32', snapshot), last = readJson(local(root, 'update-status.json'));
+    const { adapterHash: adapter, assetHash, files } = readAdapter(sourceProject, true, snapshot), last = readJson(local(root, 'update-status.json'));
     const explicitSync = syncOriginal || force;
     const mac = platform.id === 'darwin', bootstrap = mac && createHash('sha256').update(fs.readFileSync(path.join(sourceProject, 'src/macos-adapter-loader.cjs'))).digest('hex');
     const sameBootstrap = mac && previous?.macBootstrapHash === bootstrap && canReuse() && path.basename(runtimeLayout.appRoot) === 'SwitchNotion.app' &&
@@ -324,10 +417,14 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
     if (!explicitSync && mac && last?.heldAdapterHash === adapter && canReuse()) return { ...previous, updateStatus: 'held', message: last.message };
     if (deferred && !sameBootstrap) return { ...previous, updateStatus: 'deferred', message: '已保留当前 Mac 客户端，确认更新后再升级。' };
     if (sameBootstrap && (previous.sourceHash === build.hash || deferred)) {
-      snapshotAdapter(root, sourceProject, adapter, copy);
-      if (previous.adapterHash === adapter) return { ...previous, updateStatus: deferred ? 'deferred' : 'current' };
+      const startupPackHash = prepareMacSnapshot(root, sourceProject, adapter, copy, files, previous);
+      if (previous.adapterHash === adapter) {
+        const current = { ...previous, startupPackHash };
+        if (previous.startupPackHash !== startupPackHash) writeJson(marker, current);
+        return { ...current, updateStatus: deferred ? 'deferred' : 'current' };
+      }
       writeJson(local(root, 'adapter-previous.json'), previous);
-      const prepared = { ...previous, adapterHash: adapter, assetHash, previousAdapterHash: previous.adapterHash, updateKind: 'adapter', preparedAt: new Date().toISOString(), pendingValidation: true };
+      const prepared = { ...previous, adapterHash: adapter, assetHash, startupPackHash, previousAdapterHash: previous.adapterHash, updateKind: 'adapter', preparedAt: new Date().toISOString(), pendingValidation: true };
       writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已更新接管组件，正在验证启动；Mac 应用签名保持不变。', checkedAt: new Date().toISOString() });
       writeJson(marker, prepared);
       return { ...prepared, updateStatus: 'prepared', signaturePreserved: true };
@@ -336,8 +433,19 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
     const windows = platform.id === 'win32', sameBuild = !force && previous?.sourceHash === build.hash && canReuse();
     const sourceExecutable = windows ? windowsExecutableState(sourceLayout.executable) : null;
     const existingExecutable = windows && sameBuild ? currentWindowsExecutable({ root, previous, sourceLayout, runtimeLayout, platform, sourceExecutable }) : null;
-    if (!mac && sameBuild && previous.adapterHash === adapter && (!windows || existingExecutable)) return { ...previous, updateStatus: 'current' };
-    if (mac) snapshotAdapter(root, sourceProject, adapter, copy);
+    if (!mac && sameBuild && previous.adapterHash === adapter && (!windows || existingExecutable)) {
+      if (snapshot?.entries.some(entry => entry.stamp && !entry.cached)) {
+        const launchCacheHash = saveLaunchCache(root, snapshot);
+        if (launchCacheHash) {
+          try { writeJson(marker, { ...previous, launchCacheHash }); previous.launchCacheHash = launchCacheHash; }
+          catch { /* Cache misses are safe on the next launch. */ }
+        }
+      }
+      return { ...previous, updateStatus: 'current' };
+    }
+    const pack = windows && copy === copyTree ? startupPack.build(files) : undefined;
+    if (pack) files.set(startupPack.name, pack);
+    const startupPackHash = mac ? prepareMacSnapshot(root, sourceProject, adapter, copy, files, previous) : pack && digest(pack);
     const reusedExecutable = existingExecutable && previous.pendingValidation === false && windowsBrandingMatches(root, runtimeLayout, files);
     const prefix = mac ? 'require(require("node:path").join(process.resourcesPath,"notion-switch","macos-adapter-loader.cjs")).loadMacAdapter();\n' : 'require(require("node:path").join(process.resourcesPath,"notion-switch","desktop-hook.cjs"));\n';
     const archive = prependToEntry(original, build.entry, prefix);
@@ -350,12 +458,13 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
       const applyAdapter = offlineFiles => {
         updateWindowsAdapter(root, previous, files, verifySource, offlineFiles);
         installed = true;
-        const prepared = { ...previous, adapterHash: adapter, assetHash, preparedAt: new Date().toISOString(), pendingValidation: true };
+        const prepared = { ...previous, adapterHash: adapter, assetHash, startupPackHash, preparedAt: new Date().toISOString(), pendingValidation: true,
+          launchCacheHash: snapshot && saveLaunchCache(root, snapshot) };
         writeJson(marker, prepared);
         writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已更新接管组件，正在验证启动。', checkedAt: new Date().toISOString() });
         return { ...prepared, updateStatus: 'prepared', sourceArchiveUnchanged: true, executableReused: true, adapterOnly: true };
       };
-      return snapshot ? readOfflineAdapter(root).then(applyAdapter).catch(failed) : applyAdapter();
+      return snapshot ? readOfflineAdapter(root, snapshot).then(applyAdapter).catch(failed) : applyAdapter();
     }
     const copyInstallation = reusedExecutable ? (from, to) => {
       copy(from, to, sourceLayout.executable);
@@ -381,8 +490,9 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
     if (fs.existsSync(local(root, 'runtime'))) { move(root, 'runtime', 'runtime-previous'); if (previous) writeJson(local(root, 'runtime-previous.json'), previous); }
     try { move(root, stage, 'runtime'); installed = true; }
     catch (error) { if (fs.existsSync(local(root, 'runtime-previous'))) move(root, 'runtime-previous', 'runtime'); throw error; }
-    const prepared = { platform: platform.id, version: build.version, source: sourceLayout.appRoot, sourceHash: build.hash, adapterHash: adapter, assetHash,
-      ...(windows ? { sourceExecutableFingerprint: sourceExecutable.fingerprint, runtimeExecutableFingerprint } : {}),
+    const prepared = { platform: platform.id, version: build.version, source: sourceLayout.appRoot, sourceHash: build.hash, adapterHash: adapter, assetHash, startupPackHash,
+      ...(windows ? { sourceExecutableFingerprint: sourceExecutable.fingerprint, runtimeExecutableFingerprint,
+        launchCacheHash: snapshot && saveLaunchCache(root, snapshot) } : {}),
       ...(mac ? { macBootstrapHash: bootstrap, updateKind: 'runtime' } : {}),
       compatibility: build.compatibility, preparedAt: new Date().toISOString(), runtime: local(root, 'runtime'), pendingValidation: true };
     writeJson(marker, prepared);

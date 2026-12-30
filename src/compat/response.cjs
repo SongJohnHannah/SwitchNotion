@@ -16,6 +16,9 @@ function scriptKinds(source, asset) {
   return [...result];
 }
 const limit = 2 * 1024 * 1024;
+// Workspace tabs share a multi-megabyte store bundle. Keep one exact input
+// and its patched text in memory. Response headers and streams stay per tab.
+let lastStore;
 const isCompatScriptAsset = asset => scriptAsset.test(asset) || storeAsset.test(asset) || popupAsset.test(asset);
 async function candidateScript(response, asset) {
   if (!isCompatScriptAsset(asset) || !response.ok) return null;
@@ -39,7 +42,7 @@ async function candidateScript(response, asset) {
     }
   } finally { reader.releaseLock(); }
   const source = Buffer.concat(chunks, length).toString('utf8');
-  return likelyTarget(source, asset) || isThinkingCandidate(source) || isSelectionChatCandidate(source) ? source : null;
+  return isSelectionChatCandidate(source) || likelyTarget(source, asset) || isThinkingCandidate(source) ? source : null;
 }
 async function adaptResponse(response, asset, options = {}) {
   const writer = popupAsset.test(asset) || loaderAsset.test(asset);
@@ -47,6 +50,10 @@ async function adaptResponse(response, asset, options = {}) {
   if (source === null) {
     if (writer && response.ok) throw Object.assign(Error('Unrecognized selection popup'), { notionSwitchKind: 'selection' });
     return null;
+  }
+  const store = storeAsset.test(asset), speech = !!options.localSpeechEnabled;
+  if (store && lastStore?.asset === asset && lastStore.speech === speech && lastStore.source === source) {
+    return adaptedResponse(response, asset, source, lastStore.patched, lastStore.records);
   }
   const kinds = scriptKinds(source, asset), records = [];
   if (writer) kinds.push('selection');
@@ -66,13 +73,19 @@ async function adaptResponse(response, asset, options = {}) {
       if (output !== patched) records.push({ kind: 'selection' });
       patched = output;
     }
-    if (options.localSpeechEnabled && storeAsset.test(asset)) patched = require('./speech-check.cjs').adaptSpeechCheck(source, asset, patched);
+    if (speech && store) patched = require('./speech-check.cjs').adaptSpeechCheck(source, asset, patched);
     if (!nativeAdapter && patched === source) return null;
   } catch (error) {
     error.notionSwitchKinds = kinds;
     if (!error.notionSwitchKind && kinds.length === 1) error.notionSwitchKind = kinds[0];
     throw error;
   }
+  if (store && !kinds.some(kind => ['audio', 'recording', 'connection'].includes(kind))) {
+    lastStore = { asset, source, speech, patched, records };
+  }
+  return adaptedResponse(response, asset, source, patched, records);
+}
+function adaptedResponse(response, asset, source, patched, records) {
   const headers = new Headers(response.headers);
   for (const key of ['content-length', 'content-encoding', 'etag', 'content-md5']) headers.delete(key);
   headers.set('cache-control', 'no-store');

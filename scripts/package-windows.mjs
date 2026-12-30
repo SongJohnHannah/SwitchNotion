@@ -60,8 +60,11 @@ export function packageWindows() {
   const dist = path.join(project, 'dist'), stage = path.join(dist, '.build-' + randomUUID()), directory = path.join(stage, 'NotionSwitch');
   const archive = path.join(dist, `NotionSwitch-${version}-windows-x64.zip`);
   const metadata = stageWindows({ destination: directory });
-  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(project, 'scripts', 'pack-zip.ps1'), '-Source', directory, '-Destination', archive], { windowsHide: true, timeout: 180000, stdio: 'pipe' });
-  fs.writeFileSync(archive + '.sha256', hash(archive) + '  ' + path.basename(archive) + '\n');
+  const temporary = path.join(stage, 'bundle.zip');
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(project, 'scripts', 'pack-zip.ps1'), '-Source', directory, '-Destination', temporary], { windowsHide: true, timeout: 15 * 60 * 1000, stdio: 'pipe' });
+  const checksum = hash(temporary);
+  fs.renameSync(temporary, archive);
+  fs.writeFileSync(archive + '.sha256', checksum + '  ' + path.basename(archive) + '\n');
   const resolvedStage = fs.realpathSync(stage);
   if (path.dirname(resolvedStage).toLowerCase() !== fs.realpathSync(dist).toLowerCase() || !/^\.build-[\da-f-]{36}$/.test(path.basename(resolvedStage))) throw Error('打包暂存目录校验失败，已保留文件。');
   fs.rmSync(resolvedStage, { recursive: true });

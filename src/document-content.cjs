@@ -1,8 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
-const { decodeText } = require('./document-xml.cjs');
-const { docx, xlsx } = require('./document-office.cjs');
 const MAX_BYTES = 16 * 1024 * 1024, MAX_CHARACTERS = 240000;
 const types = Object.freeze({
   '.txt': ['text/plain', 'plain'], '.md': ['text/markdown', 'plain'], '.markdown': ['text/markdown', 'plain'],
@@ -82,9 +80,10 @@ async function extractDocument(bytes, filename, mediaType, options = {}) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX_BYTES) throw Error('Notion 附件为空或超过 16 MB。');
   const type = documentType(filename, mediaType); let result;
   if (type.format === 'pdf') result = await pdf(bytes, options);
-  else if (type.format === 'docx') result = docx(bytes);
-  else if (type.format === 'xlsx') result = xlsx(bytes);
+  else if (type.format === 'docx') result = require('./document-office.cjs').docx(bytes);
+  else if (type.format === 'xlsx') result = require('./document-office.cjs').xlsx(bytes);
   else {
+    const { decodeText } = require('./document-xml.cjs');
     const value = decodeText(bytes); if (!value.trim()) throw Error('Notion 附件没有可读取的文字。');
     if (value.length > 200000) throw Error('Notion 附件文字过长，请缩小范围。');
     if (['csv', 'tsv'].includes(type.format)) result = csv(value, type.format === 'tsv' ? '\t' : ',');

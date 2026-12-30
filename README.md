@@ -125,6 +125,14 @@ npm run settings
 
 也可以双击项目内的 `NotionSwitch 配置.vbs` 或 `NotionSwitch 启动.vbs`。源码运行时需要自行安装 Node.js；迁移包自带运行环境。
 
+### Windows 与 Mac 客户端开发必检项
+
+修改 Switch 附加功能后，必须通过 `npm run check:startup`。更新运行副本时，启动器必须用本次校验过的源码生成压缩启动包，未改动时复用。禁止在首屏同步扫描历史写入记录。继续任务前必须完成对应写入核验。
+
+Windows 和 Apple Silicon Mac 都必须验证首次生成、无修改复用、源码变更后重建、损坏回退及旧版本恢复。Mac 启动包必须跟随已校验的接管组件版本，存放在签名应用之外。普通功能更新不得触发重新签名。禁止将用户资料加入启动包。
+
+交付前按 [Windows 验收清单](docs/WINDOWS-VALIDATION-CHECKLIST.md#启动与交互验收)和 [Mac 验收清单](MAC-USAGE.md#启动压缩开发验收)记录实测结果，注明未测平台。区分源码测试、运行副本更新和分发包构建。分发时按目标平台运行 `npm run package:windows` 或 `npm run package:mac`，并校验生成的 ZIP。
+
 开发命令：
 
 ```powershell
@@ -133,6 +141,7 @@ npm run status
 npm run stop
 npm run collect
 npm test
+npm run check:startup
 npm run check:secrets
 npm run check:windows
 npm run package:windows

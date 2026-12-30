@@ -131,13 +131,20 @@ class NativeWriter {
           resolveSurfaceSkills({ store, userId: info.userId, spaceId: info.spaceId, surface: 'editor', signal: active })
         ]);
         active.throwIfAborted();
-        let output = '';
+        let output = '', lastPreview = -Infinity;
         modelStartedAt = performance.now();
         for await (const delta of this.provider.generate({ config, messages: edit.messages(info, snapshot, skills?.message), signal: active })) {
           active.throwIfAborted();
           if (!output && delta) firstTextAt = performance.now();
           output += delta; if (output.length > (info.mode === 'continue' ? 16000 : 64000)) edit.fail('生成内容过长，请缩小范围。');
-          assistant.content[0].text = info.mode === 'continue' && !/^\s*(?:\{|```)/.test(output) ? output : '正在编辑所选文字…';
+          // Structured edits show a single progress label. Continue previews
+          // are cumulative, and finishEvents always commits the full result.
+          const now = performance.now();
+          if (now - lastPreview < 80) continue;
+          const preview = info.mode === 'continue' && !/^\s*(?:\{|```)/.test(output) ? output : '正在编辑所选文字…';
+          if (preview === assistant.content[0].text) continue;
+          lastPreview = now;
+          assistant.content[0].text = preview;
           this.events.emit(t, [{ op: 'put', entity: assistant }]);
         }
         active.throwIfAborted(); if (!output.trim()) edit.fail('模型没有返回内容，请检查配置后重试。');

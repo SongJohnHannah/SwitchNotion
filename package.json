@@ -23,6 +23,8 @@
     "package:speech": "node scripts/package-speech.mjs",
     "check:secrets": "node scripts/check-staged-secrets.mjs",
     "check:windows": "node scripts/check-windows.mjs",
+    "precheck:startup": "node -e \"require('node:fs').mkdirSync('.notion-switch',{recursive:true})\"",
+    "check:startup": "node --test --test-concurrency=2 tests/runtime-update.test.mjs tests/macos-adapter-update.test.mjs tests/macos-launch.test.mjs tests/agent-context-edges.test.mjs tests/interactive-performance.test.mjs tests/windows-launcher-speed.test.mjs tests/asset-cache.test.mjs",
     "check:ai-runtime": "node scripts/check-ai-runtime.mjs",
     "check:collection": "node scripts/check-collection-ui.mjs",
     "check:meeting": "node scripts/check-meeting-summary.mjs",

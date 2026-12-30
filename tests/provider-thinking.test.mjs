@@ -29,6 +29,9 @@ test('thinking is enabled in API requests, retains reasoning across tool turns, 
   assert.equal(round, 2); assert.ok(answer.includes('已确认页面信息'));
   assert.equal(answer.includes('private-fixture'), false);
   assert.equal(JSON.stringify(provider.lastGeneration).includes('private-fixture'), false);
+  const attempt = provider.lastGeneration.attempts.at(-1);
+  assert.ok(attempt.headersMs >= 0 && attempt.firstReasoningMs >= attempt.headersMs);
+  assert.ok(attempt.firstTextMs >= attempt.firstReasoningMs && provider.lastGeneration.totalMs >= attempt.firstTextMs);
 });
 
 test('GUI persists thinking effort and collaboration choice while preserving the existing API key', async t => {

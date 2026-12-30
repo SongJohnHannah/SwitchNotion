@@ -37,7 +37,7 @@ async function* readSse(body, signal, onActivity = () => {}) {
 }
 
 class ProviderRouter {
-  constructor({ root, fetchImpl = fetch } = {}) { this.root = root; this.fetchImpl = fetchImpl; this.requests = 0; }
+  constructor({ root, fetchImpl = fetch, onTiming } = {}) { this.root = root; this.fetchImpl = fetchImpl; this.onTiming = onTiming; this.requests = 0; }
   config(selection) {
     const file = path.join(this.root, 'provider.local.json');
     const cfg = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { mode: 'mock' };
@@ -85,6 +85,7 @@ class ProviderRouter {
     const requestMessages = thinking && tools?.length ? messages.map(m => m.role === 'assistant' ? { ...m, content: m.content || '', reasoning_content: m.reasoning_content || '' } : m) : messages;
     this.lastGeneration = { provider: 'deepseek', requestedModel: config.model, thinking, reasoningEffort: thinking ? reasoningEffort : undefined, startedAt: new Date().toISOString(), attempts: [] };
     const generationInfo = this.lastGeneration;
+    const start = performance.now(), elapsed = () => Math.round(performance.now() - start);
     let maxTokens = outputBudget(config);
     let repairToolJSON = false;
     let retriedServerError = false;
@@ -102,6 +103,7 @@ class ProviderRouter {
           const attemptMessages = repairToolJSON ? [{ role: 'system', content: (requestMessages[0]?.role === 'system' ? requestMessages[0].content : '') + '\n' + correction }, ...requestMessages.slice(requestMessages[0]?.role === 'system' ? 1 : 0)] : requestMessages;
           result = await this.fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify({ model: config.model, messages: attemptMessages, stream: true, stream_options: { include_usage: true }, max_tokens: maxTokens, thinking: { type: thinking ? 'enabled' : 'disabled' }, ...(thinking ? { reasoning_effort: reasoningEffort } : {}), ...(tools?.length ? { tools, ...(!thinking ? { tool_choice: 'auto' } : {}) } : {}) }), signal: combined, redirect: 'error' });
         } catch (error) { if (signal.aborted) throw error; throw Error('DeepSeek 连接失败或超时，请检查本地网络和 API 设置。'); }
+        attemptInfo.headersMs = elapsed();
         if (!result.ok) {
           attemptInfo.httpStatus = result.status;
           if (result.status === 400) {
@@ -138,9 +140,14 @@ class ProviderRouter {
           for (const choice of data.choices || []) {
             if ((choice.index || 0) !== 0) continue;
             if (choice.finish_reason) { finished = true; finishReason = choice.finish_reason; }
-            if (typeof choice.delta?.reasoning_content === 'string') { onReasoning(choice.delta.reasoning_content); attemptInfo.reasoningCharacters = (attemptInfo.reasoningCharacters || 0) + choice.delta.reasoning_content.length; }
-            if (choice.delta?.content) { textSeen = true; yield choice.delta.content; }
+            if (typeof choice.delta?.reasoning_content === 'string' && choice.delta.reasoning_content) {
+              attemptInfo.firstReasoningMs ??= elapsed();
+              onReasoning(choice.delta.reasoning_content);
+              attemptInfo.reasoningCharacters = (attemptInfo.reasoningCharacters || 0) + choice.delta.reasoning_content.length;
+            }
+            if (choice.delta?.content) { attemptInfo.firstTextMs ??= elapsed(); textSeen = true; yield choice.delta.content; }
             for (const fragment of choice.delta?.tool_calls || []) {
+              attemptInfo.firstToolMs ??= elapsed();
               if (!tools?.length || !Number.isInteger(fragment.index) || fragment.index < 0 || fragment.index > 127) throw Error('DeepSeek 工具调用格式异常或单次计划超过 128 项。');
               const call = pendingCalls.get(fragment.index) || { id: '', type: 'function', function: { name: '', arguments: '' } };
               call.id += fragment.id || '';
@@ -179,7 +186,17 @@ class ProviderRouter {
         else if (!finished || finishReason !== 'stop' || !textSeen) throw Error('DeepSeek 响应提前结束或未包含回复文本，请重试。');
         return;
       }
-    } finally { clearTimeout(timeout); }
+    } finally {
+      clearTimeout(timeout);
+      generationInfo.totalMs = elapsed();
+      const last = generationInfo.attempts.at(-1);
+      // Cumulative milestones include retries. Do not log prompts, reasoning or tool payloads.
+      try {
+        this.onTiming?.({ effort: thinking ? reasoningEffort : 'none', attempts: generationInfo.attempts.length,
+          headersMs: last?.headersMs, firstReasoningMs: last?.firstReasoningMs, firstTextMs: last?.firstTextMs,
+          firstToolMs: last?.firstToolMs, totalMs: generationInfo.totalMs });
+      } catch { /* diagnostics must never interrupt generation */ }
+    }
   }
 }
 module.exports = { ProviderRouter, readSse, MAX_OUTPUT_TOKENS };

@@ -337,7 +337,7 @@ function adaptSelectionChatClient(source) {
   // Expose the same dependency used by the stable native popup to the store's
   // check, keeping the module loader private to this renderer.
   const loader = /([\w$]+)=new\(i\(552709\)\)\.O2\("AgentServiceWriterPopup",/g;
-  const matches = [...source.matchAll(loader)];
+  const matches = source.includes('.O2("AgentServiceWriterPopup",') ? [...source.matchAll(loader)] : [];
   const entry = 'i.d(t,{CompletionPopup:()=>';
   if (matches.length === 1 && source.split(entry).length === 2) {
     const dependency = matches[0][1];

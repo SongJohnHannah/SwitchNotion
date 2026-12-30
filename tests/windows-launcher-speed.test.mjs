@@ -23,7 +23,8 @@ test('a sidebar block or an offscreen block cannot count as visible page content
 
 test('launch timings exclude quick search, hidden documents, late pages and invalid reopen timestamps', async () => {
   let now = 4000;
-  const t = launchTiming(1000, () => now);
+  const marks = [];
+  const t = launchTiming(1000, () => now, metrics => marks.push(metrics));
   t.shown();
   now += 300;
   t.shown();
@@ -44,6 +45,11 @@ test('launch timings exclude quick search, hidden documents, late pages and inva
   assert.equal(t.metrics.restoreMs, undefined);
   t.restored(4400);
   assert.equal(t.metrics.contentMs, 3300);
+  assert.deepEqual(marks, [
+    { fromLauncher: true, windowMs: 3000 },
+    { fromLauncher: true, windowMs: 3000, pageMs: 3300 },
+    { fromLauncher: true, windowMs: 3000, pageMs: 3300, contentMs: 3300 }
+  ]);
   assert.match(speedResult(t.metrics), /主窗口 3.00 秒.*页面加载 3.30 秒.*内容可见 3.30 秒.*快速唤起 0.10 秒/);
   const late = launchTiming(0, () => now);
   now += 100000;

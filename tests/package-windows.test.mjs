@@ -1,11 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stageWindows } from '../scripts/package-windows.mjs';
 import { verifyPackagedImagePreview } from './helpers/packaged-image-preview.mjs';
 import { verifyPackagedReferences, verifyPackagedInlineReferences, verifyPackagedAiBlockSources, verifyPackagedFormulaPreview, verifyPackagedAutofill, verifyPackagedDatabaseBuild, verifyPackagedInstructionSelection, verifyPackagedConversationScope, verifyPackagedWebSources, verifyPackagedResearchScope, verifyPackagedNativeWebResearch } from './helpers/packaged-references.mjs';
+test('Windows ZIP streams only manifest entries and preserves Unicode and hidden directory paths', { skip: process.platform !== 'win32' }, t => {
+  const root = fs.mkdtempSync(path.resolve('.notion-switch/test-zip-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, 'NotionSwitch'), target = path.join(root, 'bundle.zip');
+  fs.mkdirSync(path.join(source, '.notion-switch'), { recursive: true });
+  const file = '.notion-switch/离线运行库.bin';
+  fs.writeFileSync(path.join(source, file), 'synthetic');
+  fs.writeFileSync(path.join(source, 'ignored.txt'), 'not in manifest');
+  fs.writeFileSync(path.join(source, 'package-manifest.json'), JSON.stringify({ files: [{ file }] }));
+  const options = { windowsHide: true, encoding: 'utf8', env: { ...process.env, TEST_BUNDLE: target } };
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+    path.resolve('scripts/pack-zip.ps1'), '-Source', source, '-Destination', target], options);
+  const list = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip=[IO.Compression.ZipFile]::OpenRead($env:TEST_BUNDLE); try { $zip.Entries.FullName } finally { $zip.Dispose() }'], options);
+  assert.deepEqual(list.trim().split(/\r?\n/), ['NotionSwitch/package-manifest.json', 'NotionSwitch/' + file]);
+});
+
 test('the portable package uses an allowlist, carries its runtime and licenses, and excludes private state and Notion binaries', async t => {
   const parent = path.resolve('.notion-switch'), root = fs.mkdtempSync(path.join(parent, 'test-package-')), project = path.join(root, 'project');
   fs.mkdirSync(project); t.after(() => { assert.equal(path.dirname(root), parent); fs.rmSync(root, { recursive: true, force: true }); });

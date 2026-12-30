@@ -5,9 +5,10 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { compact, recoverCheckpoint, reconcileCheckpoint, reconcileCheckpoints, receipt } = require('../src/agent-context.cjs');
+const { compact, recoverCheckpoint, reconcileCheckpoint, reconcileCheckpointAsync, reconcileCheckpoints, receipt } = require('../src/agent-context.cjs');
 const { canonical } = require('../src/notion-mutations.cjs');
 const { AgentMock } = require('../src/agent-mock.cjs');
+const { NativeMock } = require('../src/native-mock.cjs');
 const { runAgent } = require('../src/agent-runtime.cjs');
 const WORKSPACE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const SOURCE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -91,6 +92,61 @@ test('an uncertain submitted creation retains the server-assigned object ID for 
   assert.equal(state.receipts.length, 1);
   assert.equal(state.receipts[0].uncertain, true);
   assert.equal(JSON.stringify(state.receipts[0].result).includes(id), true);
+});
+
+test('desktop startup skips the journal and resume waits for fresh verified receipts before generation', async t => {
+  const root = fixture(t), directory = path.join(root, 'write-journal'), stateFile = path.join(root, 'conversations.json');
+  const saved = checkpoint('继续剩余合成任务');
+  writeJournal(root, saved.operationScope, 0);
+  fs.writeFileSync(stateFile, JSON.stringify({ threads: [{
+    thread: { id: 'fixture-thread', space_id: WORKSPACE, version: 1, data: { agent_provider: {} } },
+    sessionId: 'fixture-session', turns: [{ turnId: 'fixture-turn', status: 'stopped' }],
+    sequence: 1, session: { status: 'idle' }, eventIds: [], entities: [], agentCheckpoint: saved
+  }] }));
+  const sync = fs.readFileSync, asyncRead = fs.promises.readFile;
+  let reads = 0, asyncReads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (path.dirname(file) === directory) reads++;
+    return sync(file, ...args);
+  });
+  t.mock.method(fs.promises, 'readFile', (file, ...args) => {
+    if (path.dirname(file) === directory) asyncReads++;
+    return asyncRead(file, ...args);
+  });
+  const events = [], done = Promise.withResolvers();
+  const mock = new NativeMock({ stateFile, log(event) {
+    events.push(event);
+    if (event.type === 'mock-turn-ended') done.resolve(event.status);
+  }, provider: {
+    config: () => ({ mode: 'deepseek', model: 'deepseek-flash' }),
+    async *generate() { events.push({ type: 'model-called' }); yield '完成'; }
+  } });
+  assert.equal(reads, 0);
+  assert.equal(asyncReads, 0);
+  writeJournal(root, saved.operationScope, 1);
+  const response = mock.agent.send({ threadId: 'fixture-thread', spaceId: WORKSPACE, event: { type: 'user.message', text: '继续' } });
+  assert.equal(response.status, 200);
+  assert.equal(await done.promise, 'completed');
+  assert.equal(reads, 0);
+  assert.equal(asyncReads, 2);
+  const resumed = events.find(event => event.type === 'agent-task-resumed');
+  assert.equal(resumed.verifiedWrites, 2);
+  assert.ok(events.indexOf(resumed) < events.findIndex(event => event.type === 'model-called'));
+});
+
+test('stopping journal recovery never commits a partial set of receipts', async t => {
+  const root = fixture(t), state = checkpoint('resume'), controller = new AbortController();
+  for (let i = 0; i < 17; i++) writeJournal(root, state.operationScope, i);
+  const read = fs.promises.readFile;
+  let reads = 0;
+  t.mock.method(fs.promises, 'readFile', async (file, options) => {
+    const data = await read(file, options);
+    if (++reads === 9) controller.abort();
+    return data;
+  });
+  await assert.rejects(reconcileCheckpointAsync(root, state, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(state.receipts, []);
+  assert.ok(reads < 17);
 });
 
 test('restoring an existing checkpoint reconciles a verified journal write completed just before interruption', t => {
