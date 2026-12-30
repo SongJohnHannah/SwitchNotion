@@ -8,6 +8,7 @@ const { parse } = require('../src/compat/parser.cjs');
 const { adaptClient } = require('../src/client-compat.cjs');
 const assets = {
   availability: '34706-0cd6660caba66271.js',
+  repacked: '34706-9f9a53675c2a1868.js',
   autofill: '57590-8f11c85b3ae9f064.js',
   attachments: '51103-b1e55e6b50ab9728.js'
 };
@@ -25,8 +26,8 @@ function entrypoint(module, name, context) {
   assert.ok(fn); return vm.runInNewContext('(' + module.source.slice(fn.start, fn.end) + ')', context);
 }
 
-test('current AI availability preserves workspace restrictions and ordinary feature decisions', fixtureOptions('availability'), () => {
-  const module = reviewedModule('availability', '811656'), exports = {};
+for (const kind of ['availability', 'repacked']) test(assets[kind] + ' preserves workspace restrictions and ordinary feature decisions', fixtureOptions(kind), () => {
+  const module = reviewedModule(kind, '811656'), exports = {};
   const nativeRequire = id => {
     if (id === 48697) return { Xk: (restrictions, type) => restrictions.includes(type), HB: () => assert.fail('Unexpected feature type') };
     if (id === 676318) return { N8: () => false };
@@ -45,6 +46,22 @@ test('current AI availability preserves workspace restrictions and ordinary feat
   assert.equal(exports.jx(definitions, decisions, context).type, 'unavailable'); assert.equal(nativeCalls, 0);
   context.scope.workspaceRestrictions = []; context.name = 'ordinary';
   assert.equal(exports.jx(definitions, decisions, context).type, 'unavailable'); assert.equal(nativeCalls, 1);
+});
+
+test('repacked chat accepts local renames but rejects changed imports and expiry', fixtureOptions('repacked'), () => {
+  const source = fs.readFileSync(sample('repacked'), 'utf8');
+  const property = parse(source, { ecmaVersion: 2024 }).body[1].expression.arguments[0].elements[1].properties.find(p => p.key.value === 811656);
+  const module = source.slice(property.start, property.end);
+  const wrap = body => '"use strict";(globalThis.rspackChunknotion_next||=[]).push([[60001],{' + body + '}]);';
+  const adapt = body => adaptClient(wrap(body), '60001-0123456789abcdef.js');
+  const renamed = module.replace('let b=(null==', 'let allowed=(null==').replace('g.active&&b?', 'g.active&&allowed?');
+  assert.notEqual(renamed, module);
+  assert.match(adapt(renamed), /==="ai_usage"/);
+  for (const [before, after] of [['i(129614).DateTime', 'i(129615).DateTime'], ['i(775789)', 'i(775790)'],
+    ['r>=o', 'r>o'], ['isOverrideAllowed', 'changedPermission'], ['workspaceRestriction:y', 'workspaceRestriction:null']]) {
+    assert.ok(module.includes(before));
+    assert.throws(() => adapt(module.replaceAll(before, after)), /Unreviewed/);
+  }
 });
 
 test('current Autofill uses local progress and preserves named subscriptions for ordinary responses', fixtureOptions('autofill'), async () => {

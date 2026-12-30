@@ -9,6 +9,9 @@ const entries = [
   // November: reviewed side-effect imports changed; permission/control flow
   // and selector paths are identical. Keep both complete fingerprints.
   ['811656', 'availability', '95271-87feab854df23797.js', '20049f823d9653e0a5631712ceef8134944d2a90c944ac7f830fe048759ea40a'],
+  // Dec 24 moved DateTime and three side-effect imports. The workspace
+  // restriction still returns before the same override declaration.
+  ['811656', 'availability', '34706-9f9a53675c2a1868.js', 'fb18f5ed1e375479dca830611e6127976d2973165e543f8cfccf57688a09bd97'],
   ['459724', 'models', '96975-4c75c565bc617fbf.js', '6ab3eed179a1e223dfe221d164c59774bb0b3a3a38e7e6090e2359e44c50b332'],
   ['60217', 'provider', '32453-3994faac607efd3c.js', '38a7afc2235c70aebd54da1792dfcdc9c0278d3c2a58a0167a91feeef61a4329'],
   ['60217', 'provider', '58104-05a8357fa0359922.js', 'ad50cb81199982b81e9d67fb021ad3ecbfb8bfdcaf91ac9b0f9805508bb7d290'],
@@ -28,12 +31,12 @@ for (const [id, kind, name, digest] of entries) {
   const one = predicate => { const values = info.nodes.filter(predicate); if (values.length !== 1) throw Error(kind + ': ambiguous selector (' + values.length + ')'); return values[0]; };
   const select = (key, predicate) => { const node = one(predicate); selectors[key] = info.path(node); return node; };
   if (kind === 'availability') {
-    const anchor = /let [A-Za-z_$][\w$]*=\(null==\([A-Za-z_$][\w$]*=\([A-Za-z_$][\w$]*=e\[u\]\)\.isOverrideAllowed\)/.exec(module);
+    const anchor = /let [A-Za-z_$][\w$]*=\(null==\([A-Za-z_$][\w$]*=\([A-Za-z_$][\w$]*=e\[([ud])\]\)\.isOverrideAllowed\)/.exec(module);
     if (!anchor) throw Error('Availability anchor missing');
     const declaration = select('insertBefore', n => n.type === 'VariableDeclaration' && n.start === anchor.index + 2);
     const initial = declaration.declarations[0].init;
     const inside = n => n.start >= initial.start && n.end <= initial.end;
-    const feature = one(n => inside(n) && n.type === 'MemberExpression' && n.computed && n.property.name === 'u');
+    const feature = one(n => inside(n) && n.type === 'MemberExpression' && n.computed && n.property.name === anchor[1]);
     const context = one(n => inside(n) && n.type === 'MemberExpression' && !n.computed && n.property.name === 'data' && n.object.name === 'n');
     selectors.feature = info.path(feature.property); selectors.context = info.path(context.object);
   }
@@ -58,4 +61,11 @@ for (const [id, kind, name, digest] of entries) {
   } else result[id] = { kind, fingerprint: info.fingerprint, selectors };
   console.log(JSON.stringify({ id, kind, fingerprint: info.fingerprint, selectors: Object.keys(selectors) }));
 }
+// This older variant requires the ranking dependency in the same chunk.
+// Never regenerate it as an unconditional availability fingerprint.
+result['811656'].tierRanking = {
+  moduleId: 197459,
+  fingerprint: 'f950108551daca764767c99b63c202fd0a21ea58cdf34792ed11338763bc5406',
+  availabilityFingerprint: '88c9c467211d2c789bcb68de1fc3d65341edb3a12e9063371eff10ee09456a01'
+};
 fs.writeFileSync(path.resolve('src/compat/reviewed.json'), JSON.stringify({ schema: 1, modules: result }, null, 2) + '\n');

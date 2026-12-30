@@ -246,7 +246,8 @@
         ]
       },
       "additionalFingerprints": [
-        "373cf1443ea4d907524e7f474ee47a456b37250bf510b9bcfc87ce613ffba0a3"
+        "373cf1443ea4d907524e7f474ee47a456b37250bf510b9bcfc87ce613ffba0a3",
+        "d8d1ac92ba740f55202aa0be5dfc8110b5e23d3f7799ae091fd4c86843186c59"
       ],
       "tierRanking": {
         "moduleId": 197459,

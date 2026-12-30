@@ -6,12 +6,14 @@ import { clientForPlatform } from './helpers/client-platform.mjs';
 
 const entries = [
   ['availability', '34706-0cd6660caba66271.js', 'workspaceRestriction:b', 'workspaceRestriction:undefined'],
+  ['availability', '34706-9f9a53675c2a1868.js', 'workspaceRestriction:y', 'workspaceRestriction:undefined'],
   ['attachments', '51103-b1e55e6b50ab9728.js', 'processAgentAttachment', 'processAgentAttachmentChanged'],
   ['autofill', '57590-8f11c85b3ae9f064.js', 'triggerLiteAgentAutofill', 'triggerLiteAgentAutofillChanged'],
   ['audio', '17521-4487fca4b7b073b8.js', 'maxReconnectDelayMs', 'changedReconnectDelayMs'],
   ['connection', '17048-6189e2c8d131bf68.js', 'getAudioProcessorAuthToken', 'changedAuthToken'],
   ['recording', '58970-b6c8f9935145739b.js', 'this.deadlineAtMs=e.clock.now()+12e3', 'this.deadlineAtMs=e.clock.now()+120e3'],
   ['selection', '25894-458c95b804c22c85.js', 'e=>e.AgentServiceWriterPopup', 'e=>e.ChangedPopup'],
+  ['selection', 'AgentServiceWriterPopup-d766e63d3f9080e7.js', 'u=i(942355)', 'u=i(440302)'],
   ['selection', 'AgentServiceWriterPopup-aaf40fa86d206e3b.js', 'i(611983).A', 'i(611983).Changed']
 ];
 const options = { localSpeechEnabled: true, audioEndpoint: 'http://127.0.0.1:32123', inputMode: 'microphone' };
