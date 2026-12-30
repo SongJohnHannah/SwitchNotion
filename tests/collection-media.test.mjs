@@ -108,12 +108,85 @@ test('dense OCR samples short text and keeps the separate times of repeated line
     for (let i = 0; i < 5; i++) fs.writeFileSync(args.at(-1).replace('%05d', String(i).padStart(5, '0')), 'frame');
   } });
   media.recognizeFrameTexts = async () => ['相同', '相同', '短字卡 1280', '', '相同'];
-  const result = await media.ocr({ kind: 'video', path: path.join(directory, 'demo.mp4'), duration: 2.5 }, { dense: true });
+  // The audio stream extends 20 ms beyond the final video frame.
+  const result = await media.ocr({ kind: 'video', path: path.join(directory, 'demo.mp4'), duration: 2.52 }, { dense: true });
   assert.equal(result.dense, true);
   assert.match(result.text, /约 0\.0–0\.5、2\.0 秒：相同/);
   assert.match(result.text, /约 1\.0 秒：短字卡 1280/);
   assert.match(result.rawText, /约 2\.0 秒：相同/);
   assert.deepEqual(fs.readdirSync(directory), []);
+});
+test('sparse long videos seek to the original sampling grid and keep cleanup and abort semantics', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'collection-sparse-ocr-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const asset = { kind: 'video', path: path.join(directory, 'long.mkv'), duration: 16232.5 };
+  const seeks = [], batches = [], media = new CollectionMedia({ ocr: {}, binaries: { find: () => 'ffmpeg' },
+    runImpl: async (_exe, args) => {
+      assert.equal(args[args.indexOf('-frames:v') + 1], '1');
+      assert.ok(args.indexOf('-ss') < args.indexOf('-i'));
+      seeks.push(Number(args[args.indexOf('-ss') + 1]));
+      fs.writeFileSync(args.at(-1), 'frame');
+    } });
+  media.recognizeFrameTexts = async frames => {
+    batches.push(frames.length);
+    return frames.map(({ time }) => time > 16200 ? '片尾' : '');
+  };
+  const result = await media.ocr(asset, { dense: true });
+  assert.equal(batches.reduce((a, b) => a + b), 1200);
+  assert.ok(batches.every(n => n <= 40));
+  assert.deepEqual(seeks, Array.from({ length: 1200 }, (_, i) => i * (asset.duration / 1200)));
+  assert.match(result.text, /16205\.4–16219\.0 秒：片尾/);
+  const controller = new AbortController(), reason = Error('暂停任务');
+  media.runMedia = async () => { controller.abort(reason); throw Error('媒体处理超时'); };
+  await assert.rejects(media.ocr(asset, { dense: true, signal: controller.signal }), error => error === reason);
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+test('dense OCR overlaps one decode with recognition and cleans pending images on failure', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'collection-ocr-pipeline-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const asset = { kind: 'video', path: path.join(directory, 'demo.mp4'), duration: 50 };
+  const starts = [], media = new CollectionMedia({ ocr: {}, binaries: { find: () => 'ffmpeg' },
+    runImpl: async (_exe, args, { signal }) => {
+      starts.push(Number(args[args.indexOf('-ss') + 1]));
+      for (let i = 0; i < 40; i++) fs.writeFileSync(args.at(-1).replace('%05d', String(i).padStart(5, '0')), 'frame');
+      if (starts.length === 2) await new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    } });
+  media.recognizeFrameTexts = async frames => {
+    assert.deepEqual(starts, [0, 20]);
+    assert.equal(fs.readdirSync(directory).length, 2);
+    assert.ok(frames.every(({ frame }) => fs.existsSync(frame)));
+    throw Error('识别失败');
+  };
+  await assert.rejects(media.ocr(asset, { dense: true }), /0\.0 秒起.*识别失败/);
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+test('dense OCR rejects partial image batches and invalidates stale text when the source changes', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'collection-ocr-change-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const asset = { kind: 'video', path: path.join(directory, 'demo.mp4'), duration: 21 };
+  const checkpoint = path.join(directory, 'checkpoint.json'), starts = [];
+  fs.writeFileSync(asset.path, 'initial');
+  let incomplete = true;
+  const media = new CollectionMedia({ ocr: {}, binaries: { find: () => 'ffmpeg' }, runImpl: async (_exe, args) => {
+    const start = Number(args[args.indexOf('-ss') + 1]);
+    starts.push(start);
+    const count = Number(args[args.indexOf('-frames:v') + 1]);
+    for (let i = 0; i < count - Number(incomplete && start > 0); i++) {
+      fs.writeFileSync(args.at(-1).replace('%05d', String(i).padStart(5, '0')), 'frame');
+    }
+  } });
+  media.recognizeFrameTexts = async frames => frames.map(() => incomplete ? '旧字幕' : '新字幕');
+  await assert.rejects(media.ocr(asset, { dense: true, checkpoint }), /20\.0 秒起.*抽帧数量不足/);
+  assert.equal(JSON.parse(fs.readFileSync(checkpoint)).texts.length, 40);
+  incomplete = false;
+  fs.writeFileSync(asset.path, 'replacement');
+  const result = await media.ocr(asset, { dense: true, checkpoint });
+  assert.deepEqual(starts, [0, 20, 0, 20]);
+  assert.match(result.text, /0\.0–20\.5 秒：新字幕/);
+  assert.doesNotMatch(result.text, /旧字幕/);
+  assert.deepEqual(fs.readdirSync(directory).sort(), ['checkpoint.json', 'demo.mp4']);
 });
 test('OCR line cleanup joins supported English fragments and preserves conflicting numbers with their times', () => {
   const { organizeOcr } = require('../src/collection/ocr-text.cjs');

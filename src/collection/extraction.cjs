@@ -115,7 +115,9 @@ class CollectionExtraction {
     const pending = extractionReadiness(job, nodes);
     if (pending) return pending;
     const sourceRanges = [], evidenceSources = new Map(), videoSpecs = [], videoEvidence = [];
-    const legacyBlocks = [], searchVisuals = [], searchReferences = [];
+    const legacyBlocks = [], beforeScan = [], searchVisuals = [], searchReferences = [];
+    const savedReport = settings.mode === 'auto' && job.page?.id && job.extraction?.text &&
+      job.savedExtraction === job.writeExtraction && job.savedExtraction === hash(JSON.stringify(job.extraction));
     const neighborEvidence = [];
     let hasReadableText = false;
     let materialOffset = 0;
@@ -146,7 +148,16 @@ class CollectionExtraction {
       }
       if (item.frameVerification?.text) neighborEvidence.push(`素材 ${index + 1}\n邻帧位置核对：\n${item.frameVerification.text}`);
       // Keep the existing job identity when adding labels to the model input.
-      legacyBlocks.push(fields.filter(([, value]) => value).map(([field, value]) => legacySourceLabels.has(field) ? `${field}：\n${value}` : value).join('\n'));
+      const serialize = entries => entries.filter(([, value]) => value).map(([field, value]) => legacySourceLabels.has(field) ? `${field}：\n${value}` : value).join('\n');
+      legacyBlocks.push(serialize(fields));
+      // A completed, published transcript report can receive a late OCR appendix.
+      // Compare all other inputs (including the current prompt) with the original.
+      const prior = job.writeAnalyses?.[node.id];
+      if (savedReport && node.kind === 'video' && item.transcript?.text && item.ocr?.dense && !item.errors?.length &&
+          prior?.ocr?.text && !prior.ocr.dense && prior.errors?.length === 1 && /^(媒体处理超时|画面文字精扫)/.test(prior.errors[0])) {
+        const previous = new Map([['关键帧文字', prior.ocr.text], ['关键帧文字附注', prior.ocr.note], ['邻帧位置核对', prior.frameVerification?.text]]);
+        beforeScan[index] = serialize(fields.map(([field, value]) => [field, previous.has(field) ? previous.get(field) : value]));
+      }
       const lines = [];
       for (const [field, value] of fields) {
         if (field === '画面识别' && value === item.vision?.ocrText) continue;
@@ -190,11 +201,16 @@ class CollectionExtraction {
     const preference = (settings.preference || '').trim();
     const hasTranscript = sourceRanges.some(range => range.transcriptStart !== undefined);
     const legacyMaterial = legacyBlocks.join('\n\n');
-    const materialFingerprint = hash(JSON.stringify([type, preference, legacyMaterial, videoSpecs,
+    const fingerprintFor = input => hash(JSON.stringify([type, preference, input, videoSpecs,
       videoEvidence.map(video => video.frameIndex), (both || template === templates.style) && [production, templates.style.prompt],
       (both || template !== templates.style) && [contentTemplate.prompt, noteGuide]]));
+    const materialFingerprint = fingerprintFor(legacyMaterial);
     // Keep an existing result on retry when the source evidence is the same.
     const cachedMaterial = both ? job.extraction?.materialFingerprint : job.classification?.fingerprint;
+    if (beforeScan.length && cachedMaterial === fingerprintFor(legacyBlocks.map((block, i) => beforeScan[i] ?? block).join('\n\n'))) {
+      progress('正在复用原页面已保存的报告，仅补充精扫文字…');
+      return job.extraction;
+    }
     const legacyKey = hash(JSON.stringify(both ? [contentTemplate.type, templates.style.type, legacyMaterial, preference] : [type, legacyMaterial]));
     const writing = job.notionWriteStarted && (job.writeFingerprint || Object.values(job.reportWrites || {}).some(route => route.writeFingerprint));
     const resumeWrite = writing && (cachedMaterial === legacyKey || !both && cachedMaterial === hash(legacyMaterial));

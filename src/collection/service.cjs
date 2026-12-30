@@ -541,8 +541,10 @@ class CollectionService extends EventEmitter {
           const denseOcr = job.options.extraction.mode !== 'off' && job.options.denseOcr;
           if (node.kind === 'video' && typeof this.media.ocr === 'function' && (!analysis.ocr || denseOcr && !analysis.ocr.dense)) {
             markProcessing();
-            try { analysis.ocr = await this.media.ocr(current, { signal, progress: nodeProgress, dense: !!denseOcr, workers: job.options.ocrWorkers }); }
+            const checkpoint = denseOcr ? path.join(this.location(job), 'ocr-' + hash(node.id) + '.json') : undefined;
+            try { analysis.ocr = await this.media.ocr(current, { signal, progress: nodeProgress, dense: !!denseOcr, workers: job.options.ocrWorkers, checkpoint }); }
             catch (error) { signal.throwIfAborted(); ocrError = safeError(error); analysis.errors.push(ocrError); } save();
+            if (checkpoint && analysis.ocr?.dense && fs.lstatSync(checkpoint, { throwIfNoEntry: false })?.isFile()) fs.unlinkSync(checkpoint);
           }
           const wantsVision = job.options.vision && (job.options.visionEngine === 'local' ? node.kind === 'video' : ['image', 'video'].includes(node.kind));
           if (wantsVision && !analysis.vision) {
@@ -580,9 +582,10 @@ class CollectionService extends EventEmitter {
             for (const [i, part] of parts.entries()) {
               signal.throwIfAborted();
               resource.uploads[i] ||= {};
+              if (resource.uploads[i].uploaded) continue;
               job.notionWriteStarted = true;
               job.status = 'uploading'; nodeProgress(`正在上传${node.kind === 'image' ? '图片' : node.kind === 'video' ? '视频' : '音频'} ${i + 1}/${parts.length}…`);
-              if (!resource.uploads[i].uploaded) await this.notion.upload(part, job, resource.uploads[i], save, signal);
+              await this.notion.upload(part, job, resource.uploads[i], save, signal);
             }
           });
           if (processing) { job.status = 'processing'; save(); }

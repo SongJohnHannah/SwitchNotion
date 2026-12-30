@@ -996,6 +996,42 @@ test('OCR runs for videos even when visual description is disabled', async t => 
   assert.deepEqual(seen, ['ocr']); assert.match(job.analyses[video.id].ocr.text, /屏幕字/);
   assert.equal(job.analyses[video.id].vision, undefined);
 });
+test('a dense OCR timeout resumes after restart without repeating the upload, transcript or vision', async t => {
+  const document = sourceDocument('https://example.com/scan'), starts = [];
+  const scanner = new CollectionMedia({ ocr: {}, binaries: { find: () => 'ffmpeg' }, runImpl: async (_exe, args) => {
+    const start = Number(args[args.indexOf('-ss') + 1]);
+    starts.push(start);
+    if (starts.length === 2) throw Error('媒体处理超时，进度已保留。');
+    for (let i = 0; i < Number(args[args.indexOf('-frames:v') + 1]); i++) {
+      fs.writeFileSync(args.at(-1).replace('%05d', String(i).padStart(5, '0')), 'frame');
+    }
+  } });
+  scanner.recognizeFrameTexts = async frames => frames.map(({ time }) => [19.5, 20].includes(time) ? '跨段字幕' : '');
+  const f = fixture(t, { document, media: {
+    ocr: (asset, options) => scanner.ocr({ ...asset, duration: 21 }, options),
+    vision: async (_asset, { onOcr }) => { f.calls.push('vision'); onOcr({ text: '临时关键帧文字' }); return { text: '已有描述' }; }
+  }, extraction: { run: async () => ({ text: '提取结果' }) } });
+  const { jobs: [{ id }] } = await f.service.create({ input: document.url, options: { denseOcr: true, extraction: { mode: 'auto' } } });
+  await idle(f.service);
+  const job = f.service.jobs.get(id), page = job.page.id;
+  assert.equal(job.status, 'partial');
+  assert.match(job.warnings.join(' '), /画面文字精扫.*20\.0 秒起.*超时/);
+  const checkpoints = () => fs.readdirSync(f.service.location(job)).filter(name => name.startsWith('ocr-'));
+  assert.equal(checkpoints().length, 1);
+  await f.service.close();
+  const restored = new CollectionService({ root: f.root, media: f.service.media, notion: f.service.notion, extraction: f.service.extractor });
+  t.after(() => restored.close());
+  restored.settings = f.service.settings;
+  restored.retry(id);
+  await idle(restored);
+  const resumed = restored.jobs.get(id);
+  assert.equal(resumed.status, 'completed', resumed.message);
+  assert.equal(resumed.page.id, page);
+  assert.deepEqual(starts, [0, 20, 20]);
+  assert.match(resumed.analyses[document.nodes[0].id].ocr.text, /19\.5–20\.0 秒：跨段字幕/);
+  assert.deepEqual(f.calls, ['download:video', 'transcript', 'vision', 'upload', 'write', 'write']);
+  assert.deepEqual(checkpoints(), []);
+});
 test('an OCR failure leaves the task partial with a visible reason', async t => {
   const f = fixture(t, { media: { ocr: async () => { throw Error('本地文字识别未完成：引擎未准备'); }, vision: async () => ({ text: '画面' }) } });
   await f.service.create({ input: 'https://example.com/article', options: { vision: false, transcribe: false } }); await idle(f.service);

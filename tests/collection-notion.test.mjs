@@ -319,6 +319,46 @@ test('article retry updates only the original placeholder title and the unchange
   }
 });
 
+test('dense OCR recovery resolves only the unchanged generated timeout on the original page', async () => {
+  for (const edit of ['none', 'text', 'format', 'moved']) {
+    const error = '媒体处理超时，进度已保留。', warning = '素材 1 处理未完成：' + error;
+    const doc = normalizeDocument({ url: 'https://example.com/video', nodes: [
+      { kind: 'video', url: 'https://example.com/video.mp4' }, { kind: 'paragraph', text: warning }
+    ] });
+    const id = doc.nodes[0].id, page = randomUUID(), order = [], updates = [];
+    const job = { id: randomUUID(), page: { id: page }, document: doc, options: preferences(), layout: 'result-first',
+      resources: { [id]: { uploads: [{ id: randomUUID(), uploaded: true }] } },
+      analyses: { [id]: { errors: [error], ocr: { text: '关键帧' } } }, warnings: [warning] };
+    const client = new CollectionNotion();
+    client.createPage = async () => job.page;
+    client.connect = async () => ({ session: { async execute(name, args) {
+      if (name === 'append_blocks') {
+        const rows = structuredClone(args.blocks).map(block => ({ ...block, id: randomUUID(), parent: { page_id: page } }));
+        order.splice(args.after ? order.findIndex(b => b.id === args.after) + 1 : order.length, 0, ...rows);
+        return { verified: true, created_block_ids: rows.map(b => b.id) };
+      }
+      if (name === 'read_block_children') return { results: order };
+      if (name === 'read_block') return { block: order.find(b => b.id === args.block_id), block_revision: 'current' };
+      if (name === 'update_block') {
+        assert.equal(args.block_revision, 'current');
+        assert.match(blockText(args.block), /画面文字精扫已补全/);
+        updates.push(args.block_id); return { verified: true };
+      }
+      assert.fail(name);
+    } } });
+    await client.write(job, doc.nodes, () => {});
+    const [source, generated] = order.filter(b => blockText(b) === warning);
+    if (edit === 'text') generated.paragraph.rich_text[0].text.content = '我的备注';
+    if (edit === 'format') generated.paragraph.rich_text[0].annotations = { bold: true };
+    if (edit === 'moved') generated.parent.page_id = randomUUID();
+    job.warnings = [];
+    job.analyses[id] = { errors: [], ocr: { text: '完整精扫结果', dense: true } };
+    await client.write(job, doc.nodes, () => {});
+    await client.write(job, doc.nodes, () => {});
+    assert.equal(blockText(source), warning);
+    assert.deepEqual(updates, edit === 'none' ? [generated.id] : []);
+  }
+});
 test('retry fills original media positions, keeps manual edits elsewhere and does not duplicate a page or attachment', async () => {
   const store = new Map(), order = [], calls = []; let pages = 0;
   const session = { execute: async (name, args) => {

@@ -804,20 +804,34 @@ class CollectionNotion {
     }
     // A retry appends at the original anchor. Resolve only our own unchanged
     // warning in the integrity notes, never a similarly worded source paragraph.
+    const original = job.writeGroups?.flat() || [];
+    const end = job.writeAnchors?.analysis ?? original.length;
+    const heading = original.findLastIndex((b, i) => i < end && b.type === 'heading_2' && plain(b) === '完整性说明');
+    const resolveWarning = async (at, text) => {
+      const id = originalIds[at];
+      if (!id || heading < 0 || at <= heading || at >= end || original[at]?.type !== 'paragraph' ||
+          Object.values(job.sourceSlots).some(slot => slot.ids?.includes(id))) return false;
+      const current = await c.session.execute('read_block', { block_id: id });
+      if (current.block.parent?.page_id === job.page.id && matchesBlockContent(current.block, original[at]) &&
+          (!current.block.paragraph.color || current.block.paragraph.color === 'default')) {
+        const result = await c.session.execute('update_block', { block_id: id, block_revision: current.block_revision, block: paragraph(text) });
+        if (!result.verified) throw Error('内容已补全，原提示更新尚未核验。');
+      }
+      return true;
+    };
+    if (analysisAnchor && heading >= 0) for (const [index, node] of nodes.entries()) {
+      const errors = job.writeAnalyses?.[node.id]?.errors, analysis = job.analyses[node.id];
+      if (node.kind !== 'video' || !errors?.some(error => /^(媒体处理超时|画面文字精扫)/.test(error)) ||
+          !analysis?.ocr?.dense || analysis.errors?.length || job.resources[node.id]?.error) continue;
+      const warning = `素材 ${index + 1} 处理未完成：${errors.join('；')}`;
+      const at = original.findLastIndex((b, i) => i < end && i > heading && plain(b) === warning);
+      if (at < 0 || job.resolvedOcrWarnings?.includes(originalIds[at])) continue;
+      if (await resolveWarning(at, `素材 ${index + 1} 的画面文字精扫已补全。`)) {
+        (job.resolvedOcrWarnings ||= []).push(originalIds[at]); save();
+      }
+    }
     if (job.extraction?.text && job.savedExtraction && !job.extractionWarningResolved) {
-      const original = job.writeGroups?.flat() || [];
-      const at = (job.writeAnchors?.analysis ?? original.length) - 1;
-      const warning = plain(original[at]);
-      if (originalIds[at] && original[at]?.type === 'paragraph' && warning.startsWith('内容提取待完成：') &&
-          original.slice(0, at).some(b => b.type === 'heading_2' && plain(b) === '完整性说明') &&
-          !Object.values(job.sourceSlots).some(slot => slot.ids?.includes(originalIds[at]))) {
-        const current = await c.session.execute('read_block', { block_id: originalIds[at] });
-        if (current.block.parent?.page_id === job.page.id && !current.block.archived && !current.block.in_trash &&
-            current.block.type === 'paragraph' && plain(current.block) === warning) {
-          const result = await c.session.execute('update_block', { block_id: originalIds[at], block_revision: current.block_revision,
-            block: paragraph('内容提取已补全，原文和素材已保留。') });
-          if (!result.verified) throw Error('提取已完成，原提示更新尚未核验。');
-        }
+      if (plain(original[end - 1]).startsWith('内容提取待完成：') && await resolveWarning(end - 1, '内容提取已补全，原文和素材已保留。')) {
         job.extractionWarningResolved = true; save();
       }
     }

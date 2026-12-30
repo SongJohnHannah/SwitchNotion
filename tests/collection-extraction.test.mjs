@@ -61,6 +61,30 @@ test('summaries put only grounded source excerpts in the final evidence toggle i
   assert.match(exported, /<details>\s*<summary>查看依据<\/summary>[\s\S]*12\.3 秒[\s\S]*<\/details>$/);
 });
 
+test('late dense OCR preserves an already published transcript report only when other inputs match', async () => {
+  const { hash } = require('../src/collection/model.cjs');
+  const document = normalizeDocument({ url: 'https://example.com/video', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
+  const id = document.nodes[0].id;
+  const original = { errors: ['媒体处理超时，进度已保留。'], transcript: { text: '先准备字幕。' }, ocr: { text: '已有关键帧', note: '常规识别' } };
+  const job = { document, options: preferences({ extraction: { mode: 'auto' } }), resources: { [id]: { asset: { path: '/video.mp4', audio: true } } },
+    analyses: { [id]: structuredClone(original) } };
+  const provider = { config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate() {
+    yield '## 专业结论\n先准备字幕。\n## 展开细节\n### 详情｜证据链与底层原理\n- 先准备字幕。';
+  } };
+  job.extraction = await new CollectionExtraction({ provider }).run(job, document.nodes);
+  job.writeAnalyses = { [id]: original };
+  job.writeExtraction = job.savedExtraction = hash(JSON.stringify(job.extraction));
+  job.page = { id: 'page' };
+  Object.assign(job.analyses[id], { errors: [], ocr: { dense: true, text: '完整字幕', note: '精扫' }, frameVerification: { text: '新核对' } });
+  const offline = new CollectionExtraction({});
+  assert.equal(await offline.run(job, document.nodes), job.extraction);
+  for (const change of [copy => { delete copy.savedExtraction; }, copy => { copy.analyses[id].transcript.text = '新逐字稿'; },
+    copy => { copy.options.extraction.preference = '不同侧重点'; }, copy => { copy.writeAnalyses[id].errors = ['转写失败']; }]) {
+    const copy = structuredClone(job); change(copy);
+    await assert.rejects(offline.run(copy, document.nodes), /配置 DeepSeek/);
+  }
+});
+
 test('video understanding sends max reasoning even with only a transcript and global thinking off', async () => {
   const requests = [];
   const provider = new ProviderRouter({ root: '', fetchImpl: async (_url, options) => {

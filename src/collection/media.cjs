@@ -4,7 +4,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { download } = require('./network.cjs');
 const { run, workerEnvironment, nodeExecutable } = require('./process.cjs');
-const { mediaKinds } = require('./model.cjs');
+const { mediaKinds, atomicJson, hash } = require('./model.cjs');
 const { organizeOcr } = require('./ocr-text.cjs');
 const { verificationTargets, verificationResult } = require('./frame-verification.cjs');
 const { GpuOperatorClient } = require('../speech/operator-client.cjs');
@@ -360,30 +360,90 @@ class CollectionMedia {
     this.ocrQueue = task.catch(() => {});
     return task;
   }
-  async runOcr(asset, { signal, progress = () => {}, dense = false, workers = 1 } = {}) {
-    if (dense && Number.isFinite(asset.duration) && asset.duration > 0) return this.scanVideoText(asset, { signal, progress, workers });
+  async runOcr(asset, { signal, progress = () => {}, dense = false, workers = 1, checkpoint } = {}) {
+    if (dense && Number.isFinite(asset.duration) && asset.duration > 0) return this.scanVideoText(asset, { signal, progress, workers, checkpoint });
     const frames = await this.extractFrames(asset, { signal, maxSide: 1024 });
     return this.ocrFrames(frames, { signal, progress, workers });
   }
-  async scanVideoText(asset, { signal, progress, workers = 1 }) {
+  async scanVideoText(asset, { signal, progress, workers = 1, checkpoint }) {
     const interval = Math.max(.5, asset.duration / 1200);
-    const count = Math.min(1200, Math.ceil(asset.duration / interval));
-    const directory = fs.mkdtempSync(path.join(path.dirname(asset.path), 'ocr-scan-'));
+    // Container duration can include a few milliseconds of audio after the last video frame.
+    const count = Math.max(1, Math.min(1200, Math.ceil((asset.duration - .05) / interval)));
+    const times = Array.from({ length: count }, (_, i) => i * interval);
+    let identity, texts = [];
+    if (checkpoint) {
+      const stat = fs.statSync(asset.path);
+      identity = hash(JSON.stringify([1, asset.path, stat.size, stat.mtimeMs, asset.duration, interval, count]));
+      if (fs.lstatSync(checkpoint, { throwIfNoEntry: false })?.isFile()) {
+        try {
+          const saved = JSON.parse(fs.readFileSync(checkpoint, 'utf8'));
+          if (saved.identity === identity && Array.isArray(saved.texts) && saved.texts.length <= count &&
+              saved.texts.every(text => typeof text === 'string')) texts = saved.texts;
+        } catch { /* Invalid checkpoints can be rebuilt from the source. */ }
+      }
+    }
+    signal?.throwIfAborted();
+    // Decode one batch ahead while the OCR workers read the current batch.
+    // Only the consumer commits text, in order, and a failed lookahead cannot
+    // discard the previous batch's work.
+    const stop = new AbortController();
+    const decodeSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+    const prepare = async start => {
+      const batch = times.slice(start, start + 40);
+      try { return await this.extractTextBatch(asset, batch, interval, decodeSignal); }
+      catch (error) { return { error }; }
+    };
+    let pending;
     try {
-      progress(`正在按约 ${interval.toFixed(2)} 秒间隔扫描画面文字…`);
-      await this.runMedia(this.ffmpeg(), ['-hide_banner', '-loglevel', 'error', ...inputArgs(asset.path), '-an', '-sn',
-        '-vf', `fps=${1 / interval}:start_time=0:round=up,scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease`,
-        '-frames:v', String(count), '-q:v', '3', '-start_number', '0', '-y', path.join(directory, 'sample-%05d.jpg')],
-      { signal, timeout: Math.max(60000, Math.min(600000, asset.duration * 1000)) });
-      const frames = fs.readdirSync(directory).filter(name => /^sample-\d{5}\.jpg$/.test(name)).sort().map(name => ({ frame: path.join(directory, name), time: Number(name.slice(7, 12)) * interval }));
-      if (!frames.length) throw Error('画面文字精扫未取得可识别的采样画面。');
-      const texts = await this.recognizeFrameTexts(frames, { signal, progress, workers });
-      const { raw, cleaned } = organizeOcr(frames, texts, interval);
-      return { dense: true, engine: 'mediaocr', text: cleaned ? '【精扫画面文字】\n' + cleaned : '', ...(raw ? { rawText: '【原始识别文字】\n' + raw } : {}),
-        note: `本机精扫 ${frames.length} 张，采样间隔约 ${interval.toFixed(2)} 秒。同文合并并保留各采样时间段，英文按邻帧可读文字校对。不确定的数值保留原读法。${cleaned ? '' : '本次未识别到可用文字。'}` };
+      while (texts.length < count) {
+        const start = texts.length, end = Math.min(count, start + 40);
+        const report = message => progress(`画面文字精扫 ${start + 1}–${end} / ${count} · ${message}`);
+        report(`正在按约 ${interval.toFixed(2)} 秒间隔抽帧…`);
+        const batch = await (pending || prepare(start));
+        pending = undefined;
+        try {
+          signal?.throwIfAborted();
+          if (batch.error) throw batch.error;
+          if (end < count) pending = prepare(end);
+          const result = await this.recognizeFrameTexts(batch.frames, { signal, progress: report, workers });
+          signal?.throwIfAborted();
+          if (result.length !== end - start || batch.frames.some((_, i) => typeof result[i] !== 'string')) throw Error('返回的文字数量不完整，请重试。');
+          texts.push(...result);
+          if (checkpoint) atomicJson(checkpoint, { identity, texts });
+        } catch (error) {
+          signal?.throwIfAborted();
+          throw Error(`画面文字精扫（约 ${times[start].toFixed(1)} 秒起）未完成：${error.message}`, { cause: error });
+        } finally { batch.cleanup?.(); }
+      }
     } finally {
-      for (const name of fs.readdirSync(directory)) if (/^sample-\d{5}\.jpg$/.test(name)) fs.unlinkSync(path.join(directory, name));
+      if (pending) { stop.abort(); (await pending).cleanup?.(); }
+    }
+    const { raw, cleaned } = organizeOcr(times.map(time => ({ time })), texts, interval);
+    return { dense: true, engine: 'mediaocr', text: cleaned ? '【精扫画面文字】\n' + cleaned : '', ...(raw ? { rawText: '【原始识别文字】\n' + raw } : {}),
+      note: `本机精扫 ${count} 张，采样间隔约 ${interval.toFixed(2)} 秒。同文合并并保留各采样时间段，英文按邻帧可读文字校对。不确定的数值保留原读法。${cleaned ? '' : '本次未识别到可用文字。'}` };
+  }
+  async extractTextBatch(asset, times, interval, signal) {
+    const directory = fs.mkdtempSync(path.join(path.dirname(asset.path), 'ocr-scan-'));
+    const cleanup = () => {
+      for (const name of fs.readdirSync(directory)) if (/^(?:sample-\d{5}|frame-\d+)\.jpg$/.test(name)) fs.unlinkSync(path.join(directory, name));
       fs.rmdirSync(directory);
+    };
+    try {
+      let frames;
+      // Sparse samples should not require decoding hours of intervening video.
+      if (interval >= 8) {
+        frames = await this.extractFrames(asset, { signal, directory, times, maxSide: 1920 });
+      } else {
+        await this.runMedia(this.ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-ss', String(times[0]), ...inputArgs(asset.path), '-an', '-sn',
+          '-vf', `fps=${1 / interval}:start_time=0:round=up,scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease`,
+          '-frames:v', String(times.length), '-q:v', '3', '-start_number', '0', '-y', path.join(directory, 'sample-%05d.jpg')],
+        { signal, timeout: Math.max(60000, times.length * interval * 2000) });
+        frames = times.map((time, i) => ({ frame: path.join(directory, 'sample-' + String(i).padStart(5, '0') + '.jpg'), time }));
+      }
+      if (frames.some(({ frame }) => !fs.existsSync(frame))) throw Error('抽帧数量不足，请检查视频是否完整。');
+      return { frames, cleanup };
+    } catch (error) {
+      cleanup(); throw error;
     }
   }
   async recognizeFrameTexts(frames, { signal, progress, workers = 1 }) {
