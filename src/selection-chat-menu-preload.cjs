@@ -15,7 +15,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
   const transcriptSelector = '[data-notion-switch-selection-chat-transcript]';
   const handoff = 'notionSwitchSelectionChat';
   const containsTarget = (element, target) => target instanceof Node && element?.contains(target);
-  let anchor, item, quote, frame, pending, chat;
+  let anchor, item, quote, frame, pending, chat, roots, pressed, releaseTimer;
   let recheckAnchor = false;
   let dragging = false;
 
@@ -29,13 +29,11 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     setTimeout(() => status.remove(), 4500);
   }
 
-  function selectedText() {
+  function pageSelection() {
     const selection = window.getSelection();
-    if (!selection?.rangeCount || selection.isCollapsed) return '';
+    if (!selection?.rangeCount || selection.isCollapsed) return;
     const inPage = node => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest(pageSelector);
-    if (!inPage(selection.anchorNode) || !inPage(selection.focusNode)) return '';
-    const text = selection.toString();
-    return text.trim() ? text : '';
+    if (inPage(selection.anchorNode) && inPage(selection.focusNode)) return selection;
   }
 
   function selectedTranscript() {
@@ -48,7 +46,10 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
   function writerItem() {
     // Resolve the native toolbar before considering generic popovers. Matching
     // every button against its ancestors scales with the whole editor.
-    for (const row of document.querySelectorAll(menuSelector)) {
+    roots ??= new Set(document.querySelectorAll(menuRoots));
+    for (const row of roots) {
+      if (!row.isConnected) { roots.delete(row); continue; }
+      if (!row.matches(menuSelector)) continue;
       const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) {
         if (containsTarget(item, walker.currentNode)) continue;
@@ -61,7 +62,8 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
         }
       }
     }
-    for (const portal of document.querySelectorAll(portalSelector)) {
+    for (const portal of roots) {
+      if (!portal.matches(portalSelector)) continue;
       for (const row of portal.querySelectorAll(rowSelector)) {
         if (row !== item && labels.test((row.getAttribute('aria-label') || row.textContent).trim()) &&
             !row.querySelector(':is(button, [role="menuitem"], [role="option"], [role="button"])') &&
@@ -108,6 +110,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
   function refresh() {
     frame = undefined;
     if (dragging && !pending && !chat) return;
+    if (pressed && item?.isConnected && anchor?.isConnected) return;
     if (chat && !chat.host.isConnected) {
       void ipcRenderer.invoke(request, 'close', chat.token).catch(() => {});
       chat = undefined;
@@ -122,21 +125,23 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     }
     if (pending || chat) {
       item?.remove();
-      anchor = item = quote = undefined;
+      anchor = item = quote = roots = undefined;
       return;
     }
-    const text = selectedText();
+    // Selection.toString() can force layout of every selected block. Only
+    // materialize the quote on activation or before keyboard focus moves.
+    const selection = pageSelection();
     // Tabbing to a command can move focus out of the contenteditable range.
     const focused = item && document.activeElement === item;
-    const next = document.documentElement.dataset.notionSwitchSelectionChatReady === '1' && (text || focused) &&
+    const next = document.documentElement.dataset.notionSwitchSelectionChatReady === '1' && (selection || focused) &&
       (!recheckAnchor && anchor?.isConnected && item?.isConnected ? anchor : writerItem());
     recheckAnchor = false;
-    if (text || !focused) quote = text;
+    if (!focused && !selection) quote = roots = undefined;
     if (next === anchor && item?.isConnected) return;
     item?.remove();
     item = undefined;
     anchor = next;
-    if (!anchor || !text) return;
+    if (!anchor || !selection) return;
     item = cloneWriterItem(anchor);
     if (item) anchor.after(item);
   }
@@ -245,6 +250,7 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
       if (event.key === 'Escape') cancelPending();
       return;
     }
+    if (item && event.isTrusted && event.key === 'Tab') quote = pageSelection()?.toString();
     if (containsTarget(item, event.target) && (event.key === 'Enter' || event.key === ' ')) {
       openSelectionChat(event);
       return;
@@ -260,7 +266,14 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
 
   function preserveSelection(event) {
     if (event.type === 'pointerdown' && event.isTrusted) {
+      clearPress();
+      if (event.button === 0 && containsTarget(item, event.target)) {
+        // The editor can collapse its range before the browser delivers click.
+        // Capture only on an actual button press, never on selectionchange.
+        pressed = { item, text: pageSelection()?.toString() };
+      }
       dragging = !chat && !pending && event.button === 0 && !!event.target?.closest?.(pageSelector);
+      if (dragging) roots = quote = undefined;
     }
     if (chat && event.isTrusted && event.type === 'pointerdown') chat.replyPointer = undefined;
     if ((pending && event.isTrusted) || containsTarget(item, event.target)) {
@@ -274,7 +287,16 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     }
   }
   window.addEventListener('pointerdown', preserveSelection, true);
-  function finishDrag() {
+  function clearPress() {
+    clearTimeout(releaseTimer);
+    pressed = undefined;
+  }
+  function finishDrag(event) {
+    if (pressed) {
+      if (event?.type === 'pointerup') {
+        releaseTimer = setTimeout(() => { clearPress(); schedule(); }, 400);
+      } else { clearPress(); schedule(); }
+    }
     if (!dragging) return;
     dragging = false;
     schedule();
@@ -296,8 +318,9 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
     event.stopImmediatePropagation();
     if (!event.isTrusted || document.documentElement.dataset.notionSwitchSelectionChatReady !== '1' ||
         !anchor?.isConnected || !anchor.getClientRects().length) return;
-    const text = selectedText() || (document.activeElement === item ? quote : '');
-    if (!text) return;
+    const text = (pressed?.item === item && pressed?.text) || pageSelection()?.toString() || (document.activeElement === item ? quote : '');
+    clearPress();
+    if (!text?.trim()) { notice('请重新选中正文后再点击「询问 AI」。'); return; }
     const token = crypto.randomUUID();
     pending = { token, text, timer: setTimeout(() => cancelPending('当前 Notion 浮窗未能打开「询问 AI」，请更新 SwitchNotion 后重试。'), 8000) };
     document.documentElement.dataset[handoff] = token;
@@ -327,19 +350,24 @@ if (process.isMainFrame && process.contextIsolated && location.protocol === 'htt
       return;
     }
     if (dragging) return;
-    if (pending || (item && (!item.isConnected || !anchor.isConnected))) return schedule();
-    if (!item && window.getSelection()?.isCollapsed) return;
+    if (pending) return schedule();
+    const mounted = item?.isConnected && anchor?.isConnected;
+    if (item && !mounted) schedule();
     for (const record of records) {
       // React can reuse the same button for a different command.
-      if (record.type === 'attributes' || (item && anchor.contains(record.target))) {
+      if (record.type === 'attributes' || (mounted && anchor.contains(record.target))) {
         recheckAnchor = true;
-        return schedule();
+        schedule();
+        continue;
       }
-      if (item) continue;
+      if (mounted || !roots) continue;
       const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-      if (target?.closest(menuRoots)) return schedule();
+      const root = target?.closest(menuRoots);
+      if (root) { roots.add(root); schedule(); }
       for (const node of record.addedNodes) {
-        if (node.nodeType === Node.ELEMENT_NODE && (node.matches(menuRoots) || node.querySelector(menuRoots))) return schedule();
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.matches(menuRoots)) { roots.add(node); schedule(); }
+        for (const child of node.querySelectorAll(menuRoots)) { roots.add(child); schedule(); }
       }
     }
   }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true,

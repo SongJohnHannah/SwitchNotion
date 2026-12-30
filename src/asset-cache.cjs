@@ -84,7 +84,7 @@ function startAssetCache({ whenReady, waitMs = 750, ...options }) {
       timer = setTimeout(() => {
         options.log({ type: 'prototype-asset-cache-clear-deferred' });
         resolve();
-      }, waitMs);
+      }, retaining ? Math.min(waitMs, 50) : waitMs);
     });
     return Promise.race([cleared, deadline]).finally(() => clearTimeout(timer));
   });

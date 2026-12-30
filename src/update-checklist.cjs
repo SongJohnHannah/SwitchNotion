@@ -48,16 +48,16 @@ function saveChecklist(root, report) {
 
 const selectionCheck = ['selection-popup', '选区「询问 AI」浮窗', '选中正文，点击「询问 AI」，确认输入框打开，关闭后原文不变。'];
 const diagnostics = [
-  ['startup', '原型进程和工作区窗口'], ['speed', '启动与加载速度'], ['disk', '运行副本文件一致性'], ['environment', process.platform === 'win32' ? 'Windows 环境' : 'Mac 环境'],
+  ['startup', '原型进程和工作区窗口'], ['disk', '运行副本文件一致性'], ['environment', process.platform === 'win32' ? 'Windows 环境' : 'Mac 环境'],
   ['web', '当前工作区网页脚本'], selectionCheck, ['recording', '原生录音、停止与尾句排空'],
   ['python', '语音 Python 测试'], ['transcriber', '转写服务 Python 测试'],
   ['cpu', 'CPU 中英文与 WebM 转写'], ['gpu', 'GPU 转写、双语与尾句'],
   ['browser', '浏览器收集窗口'], ['electron', 'Electron 收集窗口'], ['ocr', '本机图片 OCR'],
-  ['ai', '真实 AI 对话、工具和摘要'], ['page', 'Notion 测试页、数据库和视图']
+  ['ai', '真实 AI 对话、工具和摘要'], ['page', 'Notion 测试页、数据库和视图'], ['speed', '启动与加载速度']
 ];
 const scripts = {
   '25894-458c95b804c22c85.js': '选区浮窗加载入口',
-  'AgentServiceWriterPopup-aaf40fa86d206e3b.js': '新版「询问 AI」浮窗',
+  'AgentServiceWriterPopup-d766e63d3f9080e7.js': '新版「询问 AI」浮窗',
   '34706-0cd6660caba66271.js': '当前 AI 入口', '51836-61b7c7a2a279666d.js': '模型思考菜单',
   '17048-6189e2c8d131bf68.js': '新版录音连接', '91814-6a158cabb5a25d49.js': '录音停止与排空',
   '58970-b6c8f9935145739b.js': '新版录音停止与尾音编码',
@@ -74,11 +74,12 @@ function retryPlan(report, external) {
   let manual = false, optIn = false;
   for (const row of report?.rows || []) {
     if (row.manual === 'failed') manual = true;
-    if (!row.unresolved && row.auto !== 'failed') continue;
+    const unfinished = report.fullRun && (row.auto === 'running' || row.auto === 'pending');
+    if (!unfinished && !row.unresolved && row.auto !== 'failed') continue;
     if (row.id === 'ai' || row.id === 'page') {
       if (!checks.has(row.id)) optIn = true;
     } else if (features.some(([id]) => id === row.id)) groups.add(row.id);
-    else if (diagnostics.some(([id]) => id === row.id)) checks.add(row.id);
+    else if (diagnostics.some(([id]) => id === row.id) || Object.hasOwn(scripts, row.id)) checks.add(row.id);
   }
   const count = groups.size + checks.size;
   const message = '代码已是最新。' + (count ? '正在复测 ' + count + ' 项。' :

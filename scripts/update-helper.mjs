@@ -8,7 +8,7 @@ platformModule.createDesktopPlatform().requireCapability('prepareRuntime');
 
 const mode = process.argv[2], parentPid = Number(process.argv[3]);
 const checkOnly = mode === 'client-local' || mode === 'client-check';
-const target = process.argv[7];
+const target = process.argv[7] || undefined;
 if (target && !/^\d+\.\d+\.\d+$/.test(target)) throw Error('Invalid Notion version');
 const live = mode === 'client-live' || checkOnly && !!target;
 if ((!checkOnly && !['update', 'rollback', 'client', 'client-live', 'client-gpu'].includes(mode)) || !Number.isSafeInteger(parentPid) || parentPid <= 0 || parentPid === process.pid || !process.connected) throw Error('Invalid update helper invocation');
@@ -34,6 +34,8 @@ if (plan) {
   const { applyClientUpdate } = await import('./client-update-helper.mjs');
   const applied = await applyClientUpdate({ root: stateRoot, project: path.resolve(import.meta.dirname, '..'), plan,
     checkOnly, local: mode === 'client-local', external: process.argv[6], target,
+    repair: process.argv[8] !== 'no-repair' && (async options => (await import('./update-repair.mjs')).repairUpdate(options)),
+    finalize: async options => (await import('./update-validation.mjs')).finalizeStartup(options),
     validate: async options => (await import('./update-validation.mjs')).validateUpdate(options),
     ...(live ? { parentStillRunning: alive, async beforeRestart() {
       if (target && updateStatus().originalVersion !== target) throw Error('检测期间本机原版发生变化，请重新更新。');

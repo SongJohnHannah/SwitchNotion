@@ -199,11 +199,11 @@ function writerFixture() {
     430937: { AI: () => ({ store, setValue() {} }) }, 49768: { Q7() {} }, 819464: { N: 'native-compose-and-submit' },
     611983: { A: 'native-rich-text-input' }, 541321: { Os: { none: 0 } }, 247438: { w9s: () => true }
   } });
-  Object.assign(context.modules, {
-    635790: { useCallback: fn => fn, useRef: current => ({ current }), useState: value => [value, () => {}],
-      useMemo: fn => fn(), useLayoutEffect() {} },
-    440302: { jsx: (type, props) => ({ type, props }) }
-  });
+  context.modules[635790] = context.modules[926259] = {
+    useCallback: fn => fn, useRef: current => ({ current }), useState: value => [value, () => {}],
+    useMemo: fn => fn(), useLayoutEffect() {}
+  };
+  context.modules[440302] = context.modules[942355] = { jsx: (type, props) => ({ type, props }) };
   function checkChat(render) {
     assert.equal(render.__notionSwitchCheck(), true);
     const token = randomUUID();
@@ -226,14 +226,17 @@ function writerFixture() {
 }
 
 const asset = 'AgentServiceWriterPopup-aaf40fa86d206e3b.js';
-const source = `const i=id=>globalThis.modules[id],n=i(635790),u=i(440302);
+const updatedAsset = 'AgentServiceWriterPopup-d766e63d3f9080e7.js';
+const source = `globalThis.render=({AgentServiceWriterPopup:()=>x}).AgentServiceWriterPopup();
+  const i=id=>globalThis.modules[id],n=i(635790),u=i(440302);
   function x(e){let t,{completionState:a}=e,event={eventName:"runWriter"};globalThis.edits++;
-    return (0,u.jsx)(i(369064).N,{debugName:"AgentServiceWriterPopup",children:(0,u.jsx)(i(670987).AB,{layout:"stable",children:(0,u.jsx)(i(819464).N,{children:(0,u.jsx)(i(611983).A,{})})})})}
-  globalThis.render=({AgentServiceWriterPopup:()=>x}).AgentServiceWriterPopup()`;
+    return (0,u.jsx)(i(369064).N,{debugName:"AgentServiceWriterPopup",children:(0,u.jsx)(i(670987).AB,{layout:"stable",children:(0,u.jsx)(i(819464).N,{children:(0,u.jsx)(i(611983).A,{})})})})}`;
 
-test('current Writer binds the selection host without opening an ordinary edit during checks', async () => {
+const updated = source.replace('635790', '926259').replace('440302', '942355');
+for (const [writer, script] of [[asset, source], [updatedAsset, updated]])
+test(writer + ' binds the selection host without opening an ordinary edit during checks', async () => {
   const { context, checkChat } = writerFixture();
-  const result = await adaptResponse(new Response(source), asset);
+  const result = await adaptResponse(new Response(script), writer);
   assert.deepEqual(result.kinds, ['selection']);
   vm.runInContext(await result.response.text(), context);
   checkChat(context.render);
@@ -248,6 +251,8 @@ test('current Writer binds the selection host without opening an ordinary edit d
 test('legacy Writer is never wrapped and changed current popup assets cannot silently pass', async () => {
   assert.equal(await adaptResponse(new Response(source), 'agentWriter-abc342f129f7d334.js'), null);
   for (const text of [source.replace('(635790)', '(123456)'), source.replace('(611983)', '(602430)'),
+    source.replace('635790', '926259'), source.replace('440302', '942355'),
+    'function unrelated(i){var n=i(635790),u=i(440302)}' + updated.replace('926259', '123456'),
     source.replace('layout:"stable"', 'layout:"legacy"'), source.replace('AgentServiceWriterPopup:()=>x', 'AgentServiceWriterPopup:()=>z'), 'changed']) {
     const response = new Response(text);
     await assert.rejects(adaptResponse(response, asset), /selection popup/);
@@ -255,7 +260,7 @@ test('legacy Writer is never wrapped and changed current popup assets cannot sil
   }
 });
 
-for (const writer of [asset, 'AgentServiceWriterPopup-5c9063f9b5aa1025.js'])
+for (const writer of [asset, 'AgentServiceWriterPopup-5c9063f9b5aa1025.js', updatedAsset])
 test(writer + ' builds the selection chat from its native export', { skip: !fs.existsSync('research/.public-assets/' + writer) && 'public fixture not cached' }, async () => {
   const result = await adaptResponse(new Response(fs.readFileSync('research/.public-assets/' + writer)), writer);
   assert.ok(result?.changed);

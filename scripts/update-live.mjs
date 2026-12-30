@@ -7,14 +7,15 @@ import catalog from '../src/native-models.cjs';
 import summary from '../src/meeting-summary-instructions.cjs';
 import notion from '../src/notion-routing.cjs';
 
-export async function checkModels(root) {
+export async function checkModels(root, meter) {
   const router = new provider.ProviderRouter({ root });
   const stream = async (model, messages, options = {}) => {
     const config = { ...router.config({ type: 'explicit', model: model.nativeId }), maxTokens: 280,
       thinking: 'disabled', allowOutputExpansion: false };
     assert.ok(config.mode === 'deepseek' && config.model === model.apiId);
     let output = '';
-    for await (const part of router.generate({ messages, config, signal: AbortSignal.timeout(90000), ...options })) output += part;
+    const onBilling = meter?.begin(config.model);
+    for await (const part of router.generate({ messages, config, onBilling, signal: AbortSignal.timeout(90000), ...options })) output += part;
     return output.trim();
   };
   const [flash] = catalog.models;

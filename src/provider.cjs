@@ -68,7 +68,7 @@ class ProviderRouter {
     if (!summary.trim() || summary.length > 16000) throw Error('DeepSeek 任务摘要未符合长度要求。');
     return summary;
   }
-  async* generate({ config, messages, signal, tools, onToolCalls, onReasoning = () => {}, onRetry = () => {}, onUsage = () => {} }) {
+  async* generate({ config, messages, signal, tools, onToolCalls, onReasoning = () => {}, onRetry = () => {}, onUsage = () => {}, onBilling }) {
     const key = this.key(config);
     if (!key) throw Error('请先在本地 deepseek-api-key.txt 中配置 API Key。');
     const stalled = new AbortController();
@@ -133,6 +133,7 @@ class ProviderRouter {
           if (Number.isInteger(data.usage?.completion_tokens)) attemptInfo.completionTokens = data.usage.completion_tokens;
           if (Number.isInteger(data.usage?.prompt_tokens) && data.usage.prompt_tokens > 0) {
             attemptInfo.promptTokens = data.usage.prompt_tokens;
+            onBilling?.(data.usage);
             onUsage({ prompt_tokens: data.usage.prompt_tokens, ...(Number.isInteger(data.usage.completion_tokens) ? { completion_tokens: data.usage.completion_tokens } : {}) });
           }
           if (typeof data.model === 'string' && /^[a-zA-Z0-9._/-]{1,100}$/.test(data.model)) generationInfo.responseModel = data.model;

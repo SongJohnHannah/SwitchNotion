@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('notionSwitch', Object.freeze({
   thinkingState: () => request('deepseek.thinking'),
   saveWebSources: input => request('web.save', input),
   testWebSources: input => request('web.test', input),
+  installGit: () => request('git.open'),
   openNotion: () => request('notion.open'),
   loginStatus: () => request('login.status'),
   syncLogin: () => request('login.sync'),

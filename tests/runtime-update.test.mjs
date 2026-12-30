@@ -357,7 +357,8 @@ test('local collection and backend edits update the adapter without invalidating
   fs.mkdirSync(path.join(src, 'collection'));
   fs.writeFileSync(path.join(src, 'collection/video.cjs'), '// local collection');
   for (const name of ['agent-runtime.cjs', 'provider.cjs', 'native-page-translation.cjs',
-    'agent-mock.cjs', 'selection-chat-menu-preload.cjs', 'selection-chat.cjs', 'settings-service.cjs', 'document-content.cjs']) {
+    'agent-mock.cjs', 'selection-chat-menu-preload.cjs', 'selection-chat.cjs', 'settings-service.cjs', 'document-content.cjs',
+    'launch-timing.cjs', 'asset-cache.cjs', 'local-records.cjs', 'responsiveness.cjs', 'update-checklist.cjs', 'update-service.cjs']) {
     fs.writeFileSync(path.join(src, name), '// backend only');
   }
   const local = prepareRuntime(f); acceptRuntime(f);
@@ -366,6 +367,26 @@ test('local collection and backend edits update the adapter without invalidating
   fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// changed web response');
   const changed = prepareRuntime(f);
   assert.notEqual(changed.assetHash, first.assetHash);
+});
+
+test('upgrading the cache key preserves a matching installed web adapter across local edits', t => {
+  const f = fixture(t), src = path.join(f.sourceProject, 'src'), marker = path.join(f.root, 'prepared.json');
+  build(f.source, '7.46.1');
+  const service = path.join(src, 'update-service.cjs');
+  fs.writeFileSync(service, '// old');
+  prepareRuntime(f); acceptRuntime(f);
+  const old = JSON.parse(fs.readFileSync(marker));
+  delete old.webHash;
+  old.assetHash = sha256(Buffer.concat([Buffer.from(path.join('src', 'desktop-hook.cjs') + '// fixture hook' +
+    path.join('src', 'update-service.cjs') + '// old'), fs.readFileSync('scripts/desktop-compat.mjs')]));
+  fs.writeFileSync(marker, JSON.stringify(old));
+  for (const version of ['first', 'next']) {
+    fs.writeFileSync(service, '// ' + version);
+    assert.equal(prepareRuntime(f).assetHash, old.assetHash);
+    acceptRuntime(f);
+  }
+  fs.writeFileSync(path.join(src, 'desktop-hook.cjs'), '// new renderer');
+  assert.notEqual(prepareRuntime(f).assetHash, old.assetHash);
 });
 
 test('Windows manual sync skips unchanged builds and reuses the executable for adapter changes', t => {

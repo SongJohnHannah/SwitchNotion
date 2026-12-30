@@ -45,7 +45,7 @@ class UpdateService {
   async request(action, input = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !['update.status', 'update.apply', 'update.rollback', 'update.client', 'update.checklist', 'update.checklist.mark'].includes(action) ||
       (action === 'update.checklist.mark' ? Object.keys(input).length !== 3 :
-        action === 'update.client' ? Object.keys(input).some(key => !['ai', 'page'].includes(key) || typeof input[key] !== 'boolean') : Object.keys(input).length)) return { ok: false, error: '无法识别这项更新操作。' };
+        action === 'update.client' ? Object.keys(input).some(key => !['ai', 'page', 'repair'].includes(key) || typeof input[key] !== 'boolean') : Object.keys(input).length)) return { ok: false, error: '无法识别这项更新操作。' };
     try {
       if (action === 'update.checklist' || action === 'update.checklist.mark') {
         const last = this.clientUpdates.last();
@@ -109,16 +109,15 @@ class UpdateService {
       const probes = options.ai && options.page ? 'both' : options.ai ? 'ai' : options.page ? 'page' : '';
       if (probes || target) revisions.push(probes);
       if (target) revisions.push(target);
+      if (options.repair === false) {
+        while (revisions.length < 4) revisions.push('');
+        revisions.push('no-repair');
+      }
       const checkOnly = plan.local || !plan.available && !await this.needsClientRestart();
       if (this.isBusy()) throw Error('请先结束正在进行的录音或任务，再点击更新。');
       if (checkOnly) {
         const retry = !target && !plan.local && checklist.retryPlan(checklist.readChecklist(this.root), probes);
-        if (retry && !retry.count) {
-          this.clientUpdates.save('checked', retry.message, plan, 100);
-          this.updating = false;
-          return { ok: true, result: { message: retry.message } };
-        }
-        const message = retry ? retry.message : (plan.local ? '保留本地代码，未拉取更新。' : '代码已是最新。') +
+        const message = retry ? retry.message + ' 正在检查启动压缩包和浮窗…' : (plan.local ? '保留本地代码，未拉取更新。' : '代码已是最新。') +
           (target ? '测试通过后将原型升级至 ' + target + ' 并重启。' : '正在检测当前版本。');
         this.clientUpdates.save('testing', message, plan, 0);
         await this.startWorker(plan.local ? 'client-local' : 'client-check', revisions);
@@ -166,7 +165,7 @@ class UpdateService {
               }
               if (last && ['applied', 'checked'].includes(last.status)) {
                 const problems = latest.rows.some(row => row.unresolved || row.manual === 'failed');
-                this.clientUpdates.save(last.status, 'GPU 复测结束。' + (problems ? '有待修复项，请查看功能清单。' : '请查看功能清单。'), last, 100);
+                this.clientUpdates.save(last.status, last.message.split('GPU 复测结束。')[0] + 'GPU 复测结束。' + (problems ? '有待修复项，请查看功能清单。' : '请查看功能清单。'), last, 100);
               }
               return;
             }

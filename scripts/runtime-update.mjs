@@ -101,7 +101,8 @@ function adapterSource(sourceProject) {
   const entries = [];
   return { files: readAdapterTree(src, entries), entries };
 }
-function readAdapter(sourceProject, collect = false, snapshot = adapterSource(sourceProject)) {
+function readAdapter(sourceProject, collect = false, snapshot = adapterSource(sourceProject), previousDir) {
+  let legacy = previousDir && createHash('sha256');
   const hash = createHash('sha256'), assets = createHash('sha256');
   for (const entry of snapshot.entries) {
     const { file } = entry, bytes = entry.bytes ?? fs.readFileSync(file);
@@ -113,11 +114,25 @@ function readAdapter(sourceProject, collect = false, snapshot = adapterSource(so
     const relative = name.split(path.sep).join('/');
     if (!/^src\/(?:collection|settings|speech\/windows-operator)\//.test(relative) &&
         !/^src\/(?:agent-runtime|agent-mock|agent-context|native-mock|startup-pack|provider|native-writer|native-page-translation|notion-routing|selection-chat|selection-chat-menu-preload|settings-service|settings-window|document-content)\.cjs$/.test(relative)) {
+      if (/^src\/(?:launch-timing|asset-cache|local-records|responsiveness|settings-preload|update-checklist|update-service|client-update)\.cjs$/.test(relative)) {
+        // Reconstruct the old key once, using only the previous local-only
+        // modules. Every web-affecting byte must still match the old key.
+        if (legacy) {
+          try {
+            const old = path.join(previousDir, path.basename(file));
+            const stat = fs.lstatSync(old, { throwIfNoEntry: false });
+            if (stat && (!stat.isFile() || stat.size > 1024 * 1024)) legacy = null;
+            else if (stat) legacy.update(name).update(fs.readFileSync(old));
+          } catch { legacy = null; }
+        }
+        continue;
+      }
+      legacy?.update(name).update(bytes);
       assets.update(name).update(bytes);
     }
   }
   const compatibility = fs.readFileSync(new URL('./desktop-compat.mjs', import.meta.url));
-  return { files: snapshot.files, adapterHash: hash.update(compatibility).digest('hex'), assetHash: assets.update(compatibility).digest('hex') };
+  return { files: snapshot.files, legacyHash: legacy?.update(compatibility).digest('hex'), adapterHash: hash.update(compatibility).digest('hex'), assetHash: assets.update(compatibility).digest('hex') };
 }
 export function adapterHash(sourceProject) { return readAdapter(sourceProject).adapterHash; }
 
@@ -397,7 +412,12 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
   }
   let stage, installed = false;
   try {
-    const { adapterHash: adapter, assetHash, files } = readAdapter(sourceProject, true, snapshot), last = readJson(local(root, 'update-status.json'));
+    const previousDir = !previous?.webHash && !previous?.pendingValidation && /^[a-f0-9]{64}$/.test(previous?.adapterHash)
+      ? platform.id === 'darwin' ? path.join(root, 'adapters', previous.adapterHash, 'src') : path.join(runtimeLayout.resources, 'notion-switch')
+      : undefined;
+    const { adapterHash: adapter, assetHash: webHash, legacyHash, files } = readAdapter(sourceProject, true, snapshot, previousDir);
+    const assetHash = (previous?.webHash === webHash || legacyHash && legacyHash === previous?.assetHash) ? previous.assetHash : webHash;
+    const last = readJson(local(root, 'update-status.json'));
     const explicitSync = syncOriginal || force;
     const mac = platform.id === 'darwin', bootstrap = mac && createHash('sha256').update(fs.readFileSync(path.join(sourceProject, 'src/macos-adapter-loader.cjs'))).digest('hex');
     const sameBootstrap = mac && previous?.macBootstrapHash === bootstrap && canReuse() && path.basename(runtimeLayout.appRoot) === 'SwitchNotion.app' &&
@@ -424,7 +444,7 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
         return { ...current, updateStatus: deferred ? 'deferred' : 'current' };
       }
       writeJson(local(root, 'adapter-previous.json'), previous);
-      const prepared = { ...previous, adapterHash: adapter, assetHash, startupPackHash, previousAdapterHash: previous.adapterHash, updateKind: 'adapter', preparedAt: new Date().toISOString(), pendingValidation: true };
+      const prepared = { ...previous, adapterHash: adapter, webHash, assetHash, startupPackHash, previousAdapterHash: previous.adapterHash, updateKind: 'adapter', preparedAt: new Date().toISOString(), pendingValidation: true };
       writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已更新接管组件，正在验证启动；Mac 应用签名保持不变。', checkedAt: new Date().toISOString() });
       writeJson(marker, prepared);
       return { ...prepared, updateStatus: 'prepared', signaturePreserved: true };
@@ -458,7 +478,7 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
       const applyAdapter = offlineFiles => {
         updateWindowsAdapter(root, previous, files, verifySource, offlineFiles);
         installed = true;
-        const prepared = { ...previous, adapterHash: adapter, assetHash, startupPackHash, preparedAt: new Date().toISOString(), pendingValidation: true,
+        const prepared = { ...previous, adapterHash: adapter, webHash, assetHash, startupPackHash, preparedAt: new Date().toISOString(), pendingValidation: true,
           launchCacheHash: snapshot && saveLaunchCache(root, snapshot) };
         writeJson(marker, prepared);
         writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已更新接管组件，正在验证启动。', checkedAt: new Date().toISOString() });
@@ -490,7 +510,7 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
     if (fs.existsSync(local(root, 'runtime'))) { move(root, 'runtime', 'runtime-previous'); if (previous) writeJson(local(root, 'runtime-previous.json'), previous); }
     try { move(root, stage, 'runtime'); installed = true; }
     catch (error) { if (fs.existsSync(local(root, 'runtime-previous'))) move(root, 'runtime-previous', 'runtime'); throw error; }
-    const prepared = { platform: platform.id, version: build.version, source: sourceLayout.appRoot, sourceHash: build.hash, adapterHash: adapter, assetHash, startupPackHash,
+    const prepared = { platform: platform.id, version: build.version, source: sourceLayout.appRoot, sourceHash: build.hash, adapterHash: adapter, webHash, assetHash, startupPackHash,
       ...(windows ? { sourceExecutableFingerprint: sourceExecutable.fingerprint, runtimeExecutableFingerprint,
         launchCacheHash: snapshot && saveLaunchCache(root, snapshot) } : {}),
       ...(mac ? { macBootstrapHash: bootstrap, updateKind: 'runtime' } : {}),

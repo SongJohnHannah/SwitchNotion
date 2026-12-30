@@ -4,6 +4,8 @@ const start = 'notionSwitchSelectionChat';
 // The named export's minified alias does not affect the default store instance.
 const storeAnchor = /\blet a=new o;(?=\(0,i\(202146\)\.exposeDebugValue\)\("CompletionsStore",a\),i\.d\(t,\{K:\(\)=>[$A-Z_a-z][$\w]*\},\{default:a\}\))/g;
 const writerSignature = /function ([$A-Z_a-z][$\w]*)(\(e\)\{let t,\{completionState:[$\w]+\}=e,)/g;
+// React and its JSX runtime are renumbered together in the native Writer.
+const writerRuntimes = [[635790, 440302], [926259, 942355]];
 const storeAsset = /^UISpacePermissionGroupToken-[a-f\d]{16}\.js$/;
 const popupAsset = /^AgentServiceWriterPopup-[a-f\d]{16}\.js$/;
 const loaderAsset = /^25894-[a-f\d]{16}\.js$/;
@@ -349,8 +351,13 @@ function adaptSelectionChatClient(source) {
   const writers = [...source.matchAll(writerSignature)];
   if (writers.length === 1) {
     const [signature, name, originalBodyStart] = writers[0];
-    if ([`AgentServiceWriterPopup:()=>${name}}`, 'debugName:"AgentServiceWriterPopup"', 'eventName:"runWriter"',
-      'n=i(635790)', 'u=i(440302)', '(0,u.jsx)(i(369064).N,', 'i(670987).AB,{layout:"stable"',
+    // Other modules in the same chunk can bind n and u to unrelated imports.
+    const exportIndex = source.indexOf(`AgentServiceWriterPopup:()=>${name}}`);
+    const imports = exportIndex < 0 ? '' : source.slice(exportIndex, writers[0].index);
+    const knownRuntime = writerRuntimes.some(([react, jsx]) =>
+      imports.includes(`n=i(${react})`) && imports.includes(`u=i(${jsx})`));
+    if (knownRuntime && ['debugName:"AgentServiceWriterPopup"', 'eventName:"runWriter"',
+      '(0,u.jsx)(i(369064).N,', 'i(670987).AB,{layout:"stable"',
       'i(819464).N,{', 'i(611983).A,{'].every(anchor => source.includes(anchor))) {
       output = output.replace(signature, () => wrap(name) + originalBodyStart);
     }

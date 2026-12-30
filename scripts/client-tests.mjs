@@ -44,7 +44,7 @@ export async function prepareTestAssets(project, fetchImpl = fetch, timeout = 20
 }
 
 export async function runProjectTests({ project, root, timeoutMs = 3600000, perTestMs = 900000, spawnImpl = spawn, onGroup,
-  concurrency = updateConcurrency(), groupIds } = {}) {
+  concurrency = updateConcurrency(), groupIds, retryFiles } = {}) {
   const files = testFiles(project);
   if (!files.length) return { ok: false, missing: true };
   fs.mkdirSync(root, { recursive: true });
@@ -74,6 +74,11 @@ export async function runProjectTests({ project, root, timeoutMs = 3600000, perT
     await runChecks(groups.map(group => async () => {
       if (!group.files.length) { onGroup?.(group.id, { auto: 'skipped' }); return; }
       if (timedOut || Date.now() >= deadline) { timedOut = true; return; }
+      const selected = retryFiles?.get(group.id);
+      if (Array.isArray(selected) && selected.length) {
+        const subset = group.files.filter(file => selected.includes(path.basename(file)));
+        if (subset.length === selected.length) group.files = subset;
+      }
       onGroup?.(group.id, { auto: 'running' });
       const options = { project, env, descriptor, perTestMs, deadline, spawnImpl };
       const outcome = await loggedGroup(group, options, root, concurrency > 1 && groups.length > 1);
@@ -83,7 +88,7 @@ export async function runProjectTests({ project, root, timeoutMs = 3600000, perT
       const detail = [outcome.notApplicable ? outcome.notApplicable + ' 项仅适用于 ' + otherPlatform : '',
         skipped ? '有未执行的测试，详见 client-update-tests.log' : ''].filter(Boolean).join(' · ');
       const auto = outcome.ok ? passed ? skipped ? 'partial' : 'passed' : 'skipped' : 'failed';
-      onGroup?.(group.id, { auto, passed, failed, skipped, notApplicable: outcome.notApplicable, timedOut: !!outcome.timedOut,
+      onGroup?.(group.id, { auto, passed, failed, skipped, failedFiles: outcome.failedFiles, notApplicable: outcome.notApplicable, timedOut: !!outcome.timedOut,
         detail: outcome.timedOut ? '测试超时' : outcome.ok ? detail :
           (outcome.failures.join('、') || group.name) + ' · 见 client-update-tests.log' });
       if (outcome.timedOut) timedOut = true;
@@ -128,7 +133,8 @@ async function runGroup(files, { project, env, descriptor, perTestMs, deadline, 
     cwd: project, env, windowsHide: true, stdio: ['ignore', 'pipe', descriptor]
   });
   let tail = '', partial = '', notApplicable = 0;
-  const failures = [];
+  const failures = [], locations = [];
+  let needsLocation = false;
   child.stdout.setEncoding('utf8');
   const capture = chunk => {
     fs.writeSync(descriptor, chunk);
@@ -139,6 +145,11 @@ async function runGroup(files, { project, env, descriptor, perTestMs, deadline, 
       if (process.platform === 'win32' && line.endsWith(' # SKIP platform:darwin') ||
           process.platform === 'darwin' && line.endsWith(' # SKIP platform:win32')) notApplicable++;
       const failed = /^not ok \d+ - (.+)/.exec(line);
+      if (failed) needsLocation = true;
+      if (needsLocation) {
+        const location = /^\s+location: .*[/\\]+tests[/\\]+([\w-]+\.test\.mjs):\d+:\d+/.exec(line);
+        if (location) { locations.push(location[1]); needsLocation = false; }
+      }
       if (failed && failures.length < 3) failures.push(failed[1].slice(0, 120));
     }
   };
@@ -158,5 +169,8 @@ async function runGroup(files, { project, env, descriptor, perTestMs, deadline, 
   const counts = { passed: 0, failed: 0, skipped: 0 };
   for (const match of tail.matchAll(/^# (pass|fail|skipped|cancelled) (\d+)\s*$/gm)) counts[{ pass: 'passed', fail: 'failed', cancelled: 'failed', skipped: 'skipped' }[match[1]]] += Number(match[2]);
   if (!outcome.ok && !counts.failed) counts.failed = 1;
-  return { ...outcome, counts, failures, notApplicable };
+  // Incomplete TAP or a crashed worker requires a whole-group retry.
+  const failedFiles = !outcome.timedOut && counts.failed && locations.length === counts.failed &&
+    locations.every(name => files.some(file => path.basename(file) === name)) ? [...new Set(locations)] : [];
+  return { ...outcome, counts, failures, failedFiles, notApplicable };
 }

@@ -7,12 +7,16 @@ function visibleWorkspace() {
     function observe() {
       if (performance.now() > end) return resolve(false);
       if (document.visibilityState === 'visible') {
-        const nodes = document.querySelectorAll('.notion-page-content, [data-block-id], .notion-table-view, .notion-board-view, .notion-gallery-view');
-        for (const node of nodes) {
-          if (node.closest('nav, aside, [role="navigation"], .notion-sidebar, .notion-topbar')) continue;
+        const visible = node => {
+          if (!node || node.closest('nav, aside, [role="navigation"], .notion-sidebar, .notion-topbar')) return false;
           const r = node.getBoundingClientRect();
-          if (r.height > 0 && r.width > 0 && r.top < innerHeight && r.left < innerWidth && r.bottom > 0 && r.right > 0 &&
-              getComputedStyle(node).visibility === 'visible') return resolve(true);
+          return r.height > 0 && r.width > 0 && r.top < innerHeight && r.left < innerWidth && r.bottom > 0 && r.right > 0 &&
+              getComputedStyle(node).visibility === 'visible';
+        };
+        const containers = '.notion-page-content, .notion-table-view, .notion-board-view, .notion-gallery-view';
+        if (visible(document.querySelector?.(containers))) return resolve(true);
+        for (const node of document.querySelectorAll(containers + ', [data-block-id]')) {
+          if (visible(node)) return resolve(true);
         }
       }
       setTimeout(observe, 200);

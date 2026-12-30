@@ -16,11 +16,11 @@ function scriptKinds(source, asset) {
   return [...result];
 }
 const limit = 2 * 1024 * 1024;
-// Workspace tabs share a multi-megabyte store bundle. Keep one exact input
-// and its patched text in memory. Response headers and streams stay per tab.
-let lastStore;
+// Keep at most one store and one availability script. Compare the actual
+// response bytes before decoding, parsing or encoding multi-megabyte bundles.
+const recent = new Map();
 const isCompatScriptAsset = asset => scriptAsset.test(asset) || storeAsset.test(asset) || popupAsset.test(asset);
-async function candidateScript(response, asset) {
+async function scriptBytes(response, asset) {
   if (!isCompatScriptAsset(asset) || !response.ok) return null;
   const assetLimit = storeAsset.test(asset) ? 6 * 1024 * 1024 : limit;
   if (Number(response.headers.get('content-length')) > assetLimit) {
@@ -41,19 +41,29 @@ async function candidateScript(response, asset) {
       chunks.push(Buffer.from(part.value));
     }
   } finally { reader.releaseLock(); }
-  const source = Buffer.concat(chunks, length).toString('utf8');
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, length);
+}
+function candidateSource(bytes, asset) {
+  if (!bytes) return null;
+  const source = bytes.toString('utf8');
   return isSelectionChatCandidate(source) || likelyTarget(source, asset) || isThinkingCandidate(source) ? source : null;
+}
+async function candidateScript(response, asset) {
+  return candidateSource(await scriptBytes(response, asset), asset);
 }
 async function adaptResponse(response, asset, options = {}) {
   const writer = popupAsset.test(asset) || loaderAsset.test(asset);
-  const source = await candidateScript(response, asset);
+  const store = storeAsset.test(asset), speech = !!options.localSpeechEnabled;
+  const slot = store ? 'store' : /^(34706|95271)-/.test(asset) ? 'availability' : null;
+  const bytes = await scriptBytes(response, asset);
+  const cached = slot && recent.get(slot);
+  if (bytes && cached?.asset === asset && cached.speech === speech && bytes.equals(cached.bytes)) {
+    return adaptedResponse(response, asset, cached);
+  }
+  const source = candidateSource(bytes, asset);
   if (source === null) {
     if (writer && response.ok) throw Object.assign(Error('Unrecognized selection popup'), { notionSwitchKind: 'selection' });
     return null;
-  }
-  const store = storeAsset.test(asset), speech = !!options.localSpeechEnabled;
-  if (store && lastStore?.asset === asset && lastStore.speech === speech && lastStore.source === source) {
-    return adaptedResponse(response, asset, source, lastStore.patched, lastStore.records);
   }
   const kinds = scriptKinds(source, asset), records = [];
   if (writer) kinds.push('selection');
@@ -80,17 +90,20 @@ async function adaptResponse(response, asset, options = {}) {
     if (!error.notionSwitchKind && kinds.length === 1) error.notionSwitchKind = kinds[0];
     throw error;
   }
-  if (store && !kinds.some(kind => ['audio', 'recording', 'connection'].includes(kind))) {
-    lastStore = { asset, source, speech, patched, records };
+  const result = { patched, changed: patched !== source, records };
+  if (slot && !kinds.some(kind => ['audio', 'recording', 'connection'].includes(kind))) {
+    result.patched = Buffer.from(patched);
+    recent.set(slot, { asset, speech, bytes, ...result });
   }
-  return adaptedResponse(response, asset, source, patched, records);
+  return adaptedResponse(response, asset, result);
 }
-function adaptedResponse(response, asset, source, patched, records) {
+function adaptedResponse(response, asset, { patched, changed, records }) {
   const headers = new Headers(response.headers);
   for (const key of ['content-length', 'content-encoding', 'etag', 'content-md5']) headers.delete(key);
   headers.set('cache-control', 'no-store');
+  if (!headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
   const legacyKind = legacyKinds[asset.split('-')[0]];
-  const result = { response: new Response(patched, { status: response.status, headers }), changed: patched !== source,
+  const result = { response: new Response(patched, { status: response.status, headers }), changed,
     kinds: records.length ? records.map(record => record.kind) : legacyKind ? [legacyKind] : [], automatic: records.filter(record => record.mode === 'automatic') };
   void response.body?.cancel().catch(() => {});
   return result;

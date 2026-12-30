@@ -466,6 +466,7 @@ $('deepseek-form').addEventListener('submit', event => {
     if (r.ok) { clearKey('deepseek-key'); toast(r.result.message, 'success'); await load(); }
   });
 });
+$('install-git').addEventListener('click', () => api.installGit());
 async function checkUpdates() {
   clearTimeout(clientUpdatePoll);
   const r = await api.updateStatus(); if (!r.ok) { result('updates-result', r.error, true); return; }
@@ -483,6 +484,7 @@ async function checkUpdates() {
   if (updateActive) $('client-update-progress').value = Number.isFinite(updatePercent) ? Math.max(0, Math.min(100, updatePercent)) : 0;
   $('update-switch-notion').disabled = unavailable;
   $('update-switch-notion').dataset.unavailable = String(unavailable);
+  $('install-git').hidden = !/安装 Git|未找到 Git/.test(client?.message || '');
   if (client?.last) result('client-updates-result', client.last.message, ['blocked', 'restored'].includes(client.last.status));
   if (api.updateChecklist) void refreshUpdateChecklist();
   $('updates-versions').textContent = '本机原版 ' + info.originalVersion + ' · 当前原型 ' + info.prototypeVersion;
@@ -578,7 +580,7 @@ $('update-switch-notion').addEventListener('click', () => operation($('client-up
   result('client-updates-result', '正在检查是否有可用更新，请稍候…');
   let accepted = false;
   try {
-    const pending = api.updateSwitchNotion({ ai: $('update-test-ai').checked, page: $('update-test-page').checked });
+    const pending = api.updateSwitchNotion({ repair: $('update-repair').checked, ai: $('update-test-ai').checked, page: $('update-test-page').checked });
     $('update-test-ai').checked = $('update-test-page').checked = false;
     if (api.updateChecklist) clientUpdatePoll = setTimeout(() => void refreshUpdateChecklist(), 250);
     const r = await pending;

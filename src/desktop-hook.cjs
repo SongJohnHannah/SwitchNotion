@@ -475,6 +475,8 @@ app.on('before-quit', () => autofill.close());
 app.on('before-quit', () => databaseBuild.close());
 app.on('web-contents-created', (_event, contents) => {
   if (isSettings(contents)) return;
+  contents.on('unresponsive', () => log({ type: 'renderer-unresponsive', pid: process.pid }));
+  contents.on('responsive', () => log({ type: 'renderer-responsive', pid: process.pid }));
   install(contents.session);
   const loadURL = contents.loadURL.bind(contents);
   contents.loadURL = async (...args) => {
@@ -602,6 +604,12 @@ server.listen(0, '127.0.0.1', () => {
   log({ type: 'control-ready', mode: provider.status().mode });
 });
 app.whenReady().then(() => { install(session.defaultSession); log({ type: 'native-app-ready', electron: process.versions.electron }); });
+app.whenReady().then(() => {
+  try {
+    const stop = require('./responsiveness.cjs').watch(path.join(root, 'responsiveness.jsonl'), log);
+    app.once('will-quit', stop);
+  } catch { log({ type: 'responsiveness-monitor-failed' }); }
+});
 app.on('will-quit', () => { recordings.close(); meetingSummaries.close(); nativeSpeech.close(); server.close(); log({ type: 'prototype-quit' }); });
 log({ type: 'hook-loaded', originalStartupContinues: true, hookStartMs, packedModules: startupPack?.hits ?? 0,
   importsMs: importsDoneMs - hookStartMs, initMs: Math.round(process.uptime() * 1000) - importsDoneMs });

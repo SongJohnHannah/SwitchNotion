@@ -89,11 +89,12 @@ function setupSettings({ root, platform = createDesktopPlatform(), openNotion, i
       try { if (action === 'login.sync' && updates.updating) return { ok: false, error: '正在更新原型，请等待重启完成。' }; return { ok: true, result: await login[action === 'login.status' ? 'status' : 'sync']() }; }
       catch (error) { return { ok: false, error: error.loginCode && !/(?:sk-|ntn_|secret_)[a-zA-Z0-9_-]{8}/.test(error.message || '') ? error.message : '本机登录同步未完成，请先退出原版 Notion 后重试。' }; }
     }
-    if (['notion.open', 'help.open'].includes(action)) {
+    if (['notion.open', 'help.open', 'git.open'].includes(action)) {
       if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) return { ok: false, error: '无法识别这项操作。' };
       if (action === 'notion.open') {
         if (!await openNotion()) return { ok: false, error: 'Notion 正在准备窗口，请稍后再点“一键启动”。' };
-      } else await shell.openExternal('https://www.notion.so/profile/integrations');
+      } else if (action === 'git.open') await shell.openExternal(process.platform === 'darwin' ? 'https://git-scm.com/install/mac' : 'https://git-scm.com/install/windows');
+      else await shell.openExternal('https://www.notion.so/profile/integrations');
       return { ok: true, result: {} };
     }
     return service.request(action, input);

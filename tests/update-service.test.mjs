@@ -80,7 +80,8 @@ test('Switch Notion code updates use their own action and fixed revisions withou
 test('current code, download failures, active recordings and tasks started during downloading never restart the app', async t => {
   const current = fixture(t, { clientUpdates: { prepare: async () => ({ available: false, before: 'a'.repeat(40), after: 'a'.repeat(40) }), save() {} } });
   assert.equal((await current.service.request('update.client')).ok, true); assert.equal(current.restarted(), false);
-  assert.equal(current.calls.length, 0);
+  assert.equal(current.calls[0].args[1], 'client-check');
+  current.workers[0].emit('exit', 0);
   assert.equal(current.service.updating, false);
   const failed = fixture(t, { clientUpdates: { prepare: async () => { throw Error('网络未连接'); }, save() {} } });
   assert.equal((await failed.service.request('update.client')).ok, false); assert.equal(failed.restarted(), false); assert.equal(failed.service.updating, false);
@@ -100,24 +101,25 @@ test('current code skips successful checks and never repeats paid calls or write
   const result = await f.service.request('update.client');
   assert.match(result.result.message, /勾选/);
   assert.match(result.result.message, /手动/);
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.service.updating, false);
+  assert.equal(f.calls[0].args[1], 'client-check');
+  f.workers[0].emit('exit', 0);
   await f.service.request('update.client', { ai: true });
-  assert.deepEqual(f.calls[0].args.slice(1), ['client-check', String(process.pid), head, head, 'ai']);
+  assert.deepEqual(f.calls[1].args.slice(1), ['client-check', String(process.pid), head, head, 'ai']);
 });
 
-test('current code starts a retry only when an automatic failure is outstanding', async t => {
+test('current code always runs final acceleration even without outstanding failures', async t => {
   const head = 'a'.repeat(40), plan = { before: head, after: head, available: false };
   const f = fixture(t, { clientUpdates: { prepare: async () => plan, save() {} } });
   const report = beginChecklist(f.service.root, plan);
   for (const row of report.rows) row.auto = 'passed';
   saveChecklist(f.service.root, report);
   assert.match((await f.service.request('update.client')).result.message, /无需复测/);
-  assert.equal(f.calls.length, 0);
+  assert.equal(f.calls[0].args[1], 'client-check');
+  f.workers[0].emit('exit', 0);
   Object.assign(report.rows[0], { auto: 'partial', unresolved: 'old failure' });
   saveChecklist(f.service.root, report);
   assert.match((await f.service.request('update.client')).result.message, /复测/);
-  assert.equal(f.calls[0].args[1], 'client-check');
+  assert.equal(f.calls[1].args[1], 'client-check');
   assert.equal(f.restarted(), false);
 });
 test('already downloaded code is still connected and restarted when the running adapter is older', async t => {
@@ -207,7 +209,7 @@ test('same version, downgrade, held and incompatible builds do not trigger an au
       clientUpdates: { prepare: async () => ({ before: head, after: head, available: false }), save() {} }
     });
     assert.equal((await f.service.request('update.client')).ok, true);
-    assert.equal(f.calls.length, 0);
+    assert.equal(f.calls[0].args[1], 'client-check');
     assert.equal(f.restarted(), false);
   }
 });

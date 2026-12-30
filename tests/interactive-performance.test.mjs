@@ -12,6 +12,18 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+test('the responsiveness monitor reports persistent stalls once and ignores sleep and short delays', () => {
+  const { monitor } = createRequire(import.meta.url)('../src/responsiveness.cjs');
+  const events = [], check = monitor(event => events.push(event));
+  check(1, 0); check(1, 90000); check(2, 91000); check(2, 92000); check(2, 93000);
+  assert.deepEqual(events, []);
+  check(2, 94000); check(2, 95000); check(3, 96000); check(4, 97000);
+  assert.deepEqual(events, [
+    { type: 'main-thread-stalled', elapsedMs: 3000 },
+    { type: 'main-thread-recovered', elapsedMs: 5000 }
+  ]);
+});
+
 test('restoring threads shares model configuration only for the duration of the restore', t => {
   const parent = path.resolve('.notion-switch');
   fs.mkdirSync(parent, { recursive: true });
@@ -70,6 +82,28 @@ test('workspace script reuse is content-specific and does not reuse response hea
   assert.equal(second.response.headers.get('x-tab'), 'b');
   assert.equal(await first.response.text(), await second.response.text());
   assert.equal(await load(script.replace('new o;', 'new o();'), 'c'), null);
+});
+
+test('restored tabs reuse identical adapted availability bytes and recheck edits and speech settings', async t => {
+  const client = createRequire(import.meta.url)('../src/client-compat.cjs');
+  const asset = '34706-0123456789abcdef.js';
+  let calls = 0;
+  t.mock.method(client, 'adaptClientAsync', async (source, _, options) => {
+    calls++;
+    if (source !== 'fixture') throw Error('changed script');
+    return options.localSpeechEnabled ? 'speech' : 'ordinary';
+  });
+  const load = (source, tab, speech = false) => adaptResponse(new Response(source, {
+    headers: { 'x-tab': tab, 'content-type': 'application/javascript' }
+  }), asset, { localSpeechEnabled: speech });
+  const first = await load('fixture', 'a'), second = await load('fixture', 'b');
+  assert.equal(calls, 1);
+  assert.equal(await first.response.text(), 'ordinary');
+  assert.equal(await second.response.text(), 'ordinary');
+  assert.equal(second.response.headers.get('x-tab'), 'b');
+  assert.equal((await (await load('fixture', 'c', true)).response.text()), 'speech');
+  await assert.rejects(load('changed', 'd', true), /changed script/);
+  assert.equal(calls, 3);
 });
 
 test('thinking menu stays responsive during an unrelated settings probe and respects save order', async () => {

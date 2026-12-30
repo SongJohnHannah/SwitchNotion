@@ -1,3 +1,4 @@
+import startupPack from '../src/startup-pack.cjs';
 import fs from 'node:fs';
 import { updatePlatform, speechPaths, transcriberPython, browserPaths, gpuTests, runChecks } from './update-platform.mjs';
 import desktop from '../src/platform/index.cjs';
@@ -271,10 +272,6 @@ export function speedResult(timing) {
 export async function validateDesktop({ project, root, report, only }, extraChecks = []) {
   const check = runner(root, report, only);
   const { win } = updatePlatform();
-  if ((!only || only.has('speed')) && !report.rows.some(row => row.id === 'speed')) {
-    report.rows.splice(report.rows.findIndex(row => row.id === 'startup') + 1, 0,
-      { id: 'speed', name: '启动与加载速度', auto: 'pending', manual: 'pending' });
-  }
   await check('startup', async () => {
     const live = await status(root);
     const saved = JSON.parse(fs.readFileSync(path.join(root, 'prepared.json')));
@@ -316,15 +313,40 @@ async function validateWorkspace(root, report, check, only) {
     if (unsupportedAssets.length) return fail('未适配 · ' + unsupportedAssets.slice(0, 10).join('、'));
     return adaptedAssets.length ? '已接入 ' + adaptedAssets.length + ' 个已加载脚本' : skip('尚未加载工作区脚本');
   });
-  await check('speed', async () => {
-    live ||= await status(root);
+}
+
+// Only independent launches count. A hidden workspace or a single cold
+// network response must never be enough to trigger an automatic repair.
+export function measureSpeed(report, sample) {
+  const timing = sample?.launchTiming, detail = speedResult(timing);
+  if (typeof detail !== 'string' || !timing.fromLauncher) return detail;
+  const slow = timing.windowMs > 5000 || timing.pageMs > 8000 || timing.restoreMs > 1500;
+  if (report.speedSample?.pid !== sample.pid) {
+    report.speedSample = { pid: sample.pid, slow: slow ? (report.speedSample?.slow || 0) + 1 : 0 };
+  }
+  if (!slow) return detail;
+  return report.speedSample.slow >= 2 ? fail(detail + ' · 连续两次启动偏慢') :
+    { auto: 'partial', detail: detail + ' · 启动偏慢，下次启动后复测' };
+}
+
+export async function finalizeStartup({ root, report, probe = true }, read = flag => status(root, flag)) {
+  if (probe) await validateRendererChecks({ root, report, only: new Set([checklist.selectionCheck[0]]) }, read);
+  const index = report.rows.findIndex(row => row.id === 'speed');
+  report.rows.push(index < 0 ? { id: 'speed', name: '启动与加载速度', manual: 'pending' } : report.rows.splice(index, 1)[0]);
+  await runner(root, report)('speed', async () => {
+    const saved = JSON.parse(fs.readFileSync(path.join(root, 'prepared.json')));
+    assert.ok(!saved.pendingValidation && /^[a-f0-9]{64}$/.test(saved.adapterHash));
+    const dir = saved.platform === 'darwin' ? path.join(root, 'adapters', saved.adapterHash) : path.join(root, 'runtime/resources/notion-switch');
+    if (!startupPack.readVerified(dir, saved.startupPackHash)) return fail('启动压缩包缺失或校验失败，请重新启动以重建');
+    const live = await read();
     let sample = live;
     for (let n = 0; n < 20 && sample?.launchTiming && sample.launchTiming.contentMs == null; n++) {
       await sleep(1000);
-      sample = await status(root);
+      sample = await read();
       assert.equal(sample.pid, live.pid);
     }
-    return speedResult(sample?.launchTiming);
+    const result = measureSpeed(report, sample), prefix = '启动压缩包已校验并预热 · ';
+    return typeof result === 'string' ? prefix + result : { ...result, detail: prefix + result.detail };
   });
 }
 
@@ -406,7 +428,7 @@ async function validateSpeech(project, root, platform, check) {
   });
 }
 
-export async function validateUpdate({ project, root, report, external, only }) {
+export async function validateUpdate({ project, root, report, external, only, meter }) {
   const check = runner(root, report, only);
   const platform = updatePlatform();
   const electron = () => check('electron', async () => {
@@ -429,7 +451,7 @@ export async function validateUpdate({ project, root, report, external, only }) 
     ...(platform.win ? [electron] : []),
     image,
     async () => {
-      await check('ai', () => ['both', 'ai'].includes(external) ? checkModels(root) : skip('本次未勾选'), '模型响应、工具续答或摘要事实核对未通过');
+      await check('ai', () => ['both', 'ai'].includes(external) ? checkModels(root, meter) : skip('本次未勾选'), '模型响应、工具续答或摘要事实核对未通过');
       await check('page', () => ['both', 'page'].includes(external) ? checkTestPage(root) : skip('本次未勾选'), '请检查连接、唯一测试父页及写入结果');
     }
   ]);

@@ -25,7 +25,9 @@ test('selection menu ignores unrelated changes and stops watching text while cha
     getClientRects() { return [{}]; }
     remove() { this.isConnected = false; }
   }
-  const page = new Node(), menu = new Node(), edit = new Node(), other = new Node();
+  const page = new Node(), menu = new Node(), edit = new Node(), other = new Node(), overlay = new Node();
+  overlay.closest = () => overlay;
+  overlay.matches = selector => selector.includes('notion-overlay-container');
   page.closest = selector => selector.includes('data-block-id') ? page : null;
   menu.matches = selector => selector.includes('notion-text-action-menu');
   menu.contains = node => node === edit || node === item;
@@ -34,15 +36,16 @@ test('selection menu ignores unrelated changes and stops watching text while cha
   edit.cloneNode = () => new Node();
   edit.after = button => { item = button; };
   edit.click = () => { host = new Node(); };
+  let text = '正文';
   const selection = { rangeCount: 1, isCollapsed: false, anchorNode: page, focusNode: page,
-    toString() { reads++; return '正文'; } };
+    toString() { reads++; return text; } };
   const document = {
     documentElement: { dataset: { notionSwitchSelectionChatReady: '1' } },
     addEventListener(name, fn) {
       const previous = events[name];
       events[name] = event => { previous?.(event); fn(event); };
     },
-    querySelectorAll(selector) { scans++; return selector.includes('notion-text-action-menu') ? [menu] : []; },
+    querySelectorAll(selector) { scans++; return [menu, overlay].filter(node => node.isConnected && node.matches(selector)); },
     querySelector() { return host; },
     createTreeWalker() {
       let visited = false;
@@ -64,20 +67,38 @@ test('selection menu ignores unrelated changes and stops watching text while cha
   for (let i = 0; i < 60; i++) { events.selectionchange(); flush(); }
   assert.equal(scans, 0);
   assert.equal(reads, 0);
+  menu.isConnected = false;
   events.pointerup(); flush();
+  for (let i = 0; i < 12; i++) {
+    observe([{ type: 'childList', target: overlay, addedNodes: [new Node()] }]); flush();
+  }
+  assert.equal(reads, 0, 'overlay changes must not serialize selected text');
+  assert.ok(scans <= 2, 'overlay changes must not rescan the document');
+  menu.isConnected = true;
+  observe([{ type: 'childList', target: overlay, addedNodes: [menu] }]); flush();
   assert.ok(item?.isConnected);
   const initialScans = scans, initialReads = reads;
   for (let i = 0; i < 60; i++) { mutate(); flush(); }
   assert.equal(scans, initialScans);
   assert.equal(reads, initialReads);
-  events.selectionchange(); flush();
+  text = '最新正文';
+  for (let i = 0; i < 30; i++) { events.selectionchange(); flush(); }
+  assert.equal(reads, 0);
   assert.equal(scans, initialScans);
   item.remove();
   mutate(); flush();
   assert.ok(item.isConnected);
-  events.click({ target: item, isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+  const press = { target: item, button: 0, isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} };
+  events.pointerdown({ ...press, type: 'pointerdown' });
+  selection.isCollapsed = true;
+  events.selectionchange(); flush();
+  assert.ok(item.isConnected, 'keep the button until the trusted click is delivered');
+  events.pointerup({ ...press, type: 'pointerup' });
+  events.click(press);
   flush();
   assert.deepEqual(requests, ['open']);
+  assert.equal(host.title, '最新正文');
+  assert.equal(reads, 1);
   for (let i = 0; i < 60; i++) { events.selectionchange(); mutate(); }
   assert.equal(frames.length, 0);
   host.remove();
