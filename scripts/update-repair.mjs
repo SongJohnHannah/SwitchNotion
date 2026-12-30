@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import clients from '../src/client-update.cjs';
 import checklist from '../src/update-checklist.cjs';
 import { runProjectTests, testFiles } from './client-tests.mjs';
+import { updateMeter } from './update-cost.mjs';
 import { repairScope } from './repair-scope.mjs';
 import { repairChoices, decodeEdits, prepareEdits } from './repair-candidates.mjs';
 
@@ -65,6 +66,7 @@ const diagnosticGroups = {
   ai: ['chat'], page: ['workspace'], speed: ['desktop', 'updates', 'other']
 };
 export function testGroups(project, report, phase) {
+  if (phase === 'quota') return new Set(['other']);
   if (phase === 'startup') return new Set(diagnosticGroups.startup);
   const failed = new Set(report.rows.filter(row => row.auto === 'failed').map(row => row.id));
   const ids = new Set(checklist.testGroups(testFiles(project)).filter(group => failed.has(group.id)).map(group => group.id));
@@ -76,7 +78,7 @@ export function testGroups(project, report, phase) {
   return ids;
 }
 
-export async function repairUpdate({ project, root, report, client, plan, meter, phase, local, run = runProjectTests,
+export async function repairUpdate({ project, root, report, client, plan, meter, phase, local, run = runProjectTests, reportRoot = root,
   select = selectEdit, makeClient = directory => new clients.ClientUpdate({ root, projectDirectory: directory }) }) {
   const ids = testGroups(project, report, phase);
   if (!ids.size) return { message: '当前失败项没有可隔离验证的代码测试，未自动改写。' };
@@ -94,18 +96,21 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
     await client.run(['worktree', 'add', '--quiet', '--detach', work, head], 120000);
     added = true;
     fs.mkdirSync(path.join(work, '.notion-switch'), { recursive: true });
-    const verify = async groupIds => {
+    const verify = async (groupIds, quotaOnly = false) => {
       const states = new Map();
-      const tests = await run({ project: work, root: state, groupIds, onGroup(id, row) { states.set(id, row); } });
+      const tests = await run({ project: work, root: state, groupIds, quotaOnly, onGroup(id, row) { states.set(id, row); } });
       return { tests, states, failures: [...states].filter(([, row]) => row.auto === 'failed').map(([id]) => id) };
     };
-    const baseline = await verify(ids);
+    const baseline = await verify(ids, phase === 'quota');
     if (!baseline.failures.length || baseline.tests.timedOut) return { message: '未能在隔离测试中稳定复现，保留检查结果。' };
     const log = fs.readFileSync(baseline.tests.log, 'utf8');
     // Only committed files from the clean detached checkout can be transmitted.
     if (await git.run(['status', '--porcelain', '--untracked-files=normal'])) return { message: '隔离测试修改了源码，未提交。' };
     const scope = repairScope(work, (await git.run(['ls-files', '-z'])).split('\0'));
     const { files, reasons } = scope.failures(log);
+    if (phase === 'quota') {
+      for (const file of files.keys()) if (!['src/quota-chat-preload.cjs', 'src/selection-chat.cjs'].includes(file)) files.delete(file);
+    }
     const choices = repairChoices(scope.inputs, files);
     if (!choices.length) return { message: '已追踪 ' + files.size + ' 个关联模块，未找到允许自动改写的操作。' };
     const groups = baseline.failures.sort();
@@ -119,7 +124,7 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
     if (!result.plans) return result;
     // Retain only a digest, never source, prompts, responses or credentials.
     report.repairHistory = [...history, signature].slice(-24);
-    checklist.saveChecklist(root, report);
+    checklist.saveChecklist(reportRoot, report);
     for (const edits of result.plans) {
       let batch;
       try { batch = prepareEdits(work, edits); } catch { continue; }
@@ -153,11 +158,9 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
       const current = await client.inspect({ clean: true });
       if (current.head !== head || current.remote !== remote) return { message: '源码已变化，修复保存在 ' + branch + '。' };
       try {
-        const upstream = await client.run(['ls-remote', remote, 'refs/heads/main'], 30000);
-        if (upstream.split(/\s/)[0] !== head) throw Error();
-        await client.run(['push', remote, sha + ':refs/heads/main'], 120000);
+        await client.publishRepair(remote, head, sha);
       } catch {
-        return { message: '推送未确认，修复已提交到 ' + branch + '。检查权限和远端版本后可手动执行 git push origin ' + branch + ':main。' };
+        return { message: '推送未确认，修复已提交到 ' + branch + '。请核对 SSH 授权和远端版本，之后可手动执行 git push origin ' + branch + ':main。' };
       }
       await client.run(['update-ref', 'refs/remotes/origin/main', sha, head]).catch(() => {});
       await client.apply({ before: head, after: sha });
@@ -166,12 +169,35 @@ export async function repairUpdate({ project, root, report, client, plan, meter,
         if (previous) checklist.recordResult(previous, row);
       }
       report.target = sha;
-      checklist.saveChecklist(root, report);
+      checklist.saveChecklist(reportRoot, report);
       return { sha, message: paths.length + ' 个文件的 ' + edits.length + ' 处修复已推送 main · ' + sha.slice(0, 7) + '。' };
     }
     return { message: '没有新的安全修复候选，已保留新功能和失败记录。' };
   } finally {
     if (added) await client.run(['worktree', 'remove', '--force', work], 120000).catch(() => {});
     if (!fs.existsSync(work)) fs.rmSync(parent, { recursive: true, force: true });
+  }
+}
+
+// The exceptional background path never starts a normal update, pulls a
+// release, restarts the running desktop, or overwrites a user's checklist.
+export async function repairQuota({ project, root, asset, repair = repairUpdate, Client = clients.ClientUpdate }) {
+  if (!/^\d+-[a-f0-9]{16}\.js$/.test(asset) || !centerKey(root)) return;
+  const reportRoot = path.join(root, 'quota-recovery');
+  fs.mkdirSync(reportRoot, { recursive: true, mode: 0o700 });
+  if (!fs.lstatSync(reportRoot).isDirectory()) return;
+  const client = new Client({ root: reportRoot, projectDirectory: project });
+  try {
+    const { head } = await client.inspect({ clean: true });
+    const previous = checklist.readChecklist(reportRoot);
+    if (previous?.target === head && previous.quotaAssets?.includes(asset)) return;
+    const plan = { before: head, after: head };
+    const report = previous?.target === head ? previous : checklist.beginChecklist(reportRoot, plan);
+    report.quotaAssets = [...(report.quotaAssets || []), asset].slice(-16);
+    checklist.saveChecklist(reportRoot, report);
+    const result = await repair({ project, root, reportRoot, client, report, plan, phase: 'quota', meter: updateMeter() });
+    client.save(result.sha ? 'applied' : 'checked', result.message || '独立对话检查完成。', plan, 100);
+  } catch {
+    client.save('blocked', '未自动更改源码，请检查仓库状态。仍可使用独立对话。');
   }
 }

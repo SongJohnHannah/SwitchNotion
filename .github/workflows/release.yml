@@ -43,6 +43,8 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Verify non-interactive Git and quota recovery
+        run: node --test --test-name-pattern="credential windows|HTTP 401|quota|background check" tests/client-update.test.mjs tests/quota-recovery.test.mjs
       - name: Build ZIP and checksum
         shell: pwsh
         env:

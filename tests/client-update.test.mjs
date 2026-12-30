@@ -1,3 +1,4 @@
+import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -140,4 +141,42 @@ test('a failing test suite restores the previous code and relaunches it', async 
 test('missing Git metadata gives an unavailable status without crashing other settings', async t => {
   const f = fixture(t), client = new ClientUpdate({ root: f.root, projectDirectory: f.root });
   const status = await client.status(); assert.equal(status.supported, false); assert.equal('revision' in status, false);
+});
+
+test('Windows and Mac suppress credential windows and retain strict SSH host checks for Switch only', () => {
+  for (const platform of ['win32', 'darwin']) {
+    const ambient = { GIT_ASKPASS: 'fake-helper', SSH_ASKPASS: 'fake-helper', GCM_INTERACTIVE: 'always', SSH_AUTH_SOCK: 'agent' };
+    const { env, args } = clientModule.silentGitOptions(platform, ambient);
+    assert.equal(env.GIT_ASKPASS, undefined);
+    assert.equal(env.SSH_ASKPASS, undefined);
+    assert.equal(env.SSH_AUTH_SOCK, 'agent');
+    assert.equal(env.GCM_INTERACTIVE, 'never');
+    assert.equal(env.SSH_ASKPASS_REQUIRE, 'never');
+    assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+    assert.ok(args.includes('credential.helper=') && args.includes('core.askPass='));
+    assert.match(env.GIT_SSH_COMMAND, /BatchMode=yes.*StrictHostKeyChecking=yes/);
+    if (platform === 'darwin') assert.match(env.GIT_SSH_COMMAND, /UseKeychain=no/);
+    assert.equal(ambient.GIT_ASKPASS, 'fake-helper');
+  }
+  assert.equal(clientModule.repairRemote('https://github.com/SongJohnHannah/SwitchNotion.git'), 'git@github.com:SongJohnHannah/SwitchNotion.git');
+  assert.throws(() => clientModule.repairRemote('https://other.example/elsewhere'));
+});
+
+test('an HTTP 401 fails silently without invoking the configured account chooser or password dialog', async t => {
+  const f = fixture(t);
+  const marker = path.join(f.project, 'dialog-started');
+  f.git(f.project, ['config', 'credential.helper', '!echo called >dialog-started']);
+  f.git(f.project, ['config', 'core.askPass', 'echo asked >dialog-started']);
+  let challenged = false;
+  const server = http.createServer((req, res) => {
+    challenged = true;
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="mock"' }); res.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const client = new ClientUpdate({ root: f.root, projectDirectory: f.project });
+  await assert.rejects(client.run(['-c', 'http.proxy=', 'ls-remote', 'http://127.0.0.1:' + server.address().port + '/example.git'], 5000));
+  assert.equal(challenged, true);
+  assert.equal(fs.existsSync(marker), false);
+  assert.equal(f.git(f.project, ['config', '--local', 'credential.helper']), '!echo called >dialog-started');
 });

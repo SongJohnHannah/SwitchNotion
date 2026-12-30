@@ -159,7 +159,22 @@ const transfer = new AiTransfer({ memory, agent: mock.agent, native: mock, appro
 const databaseBuild = createNativeBuildService({ root, provider, log,
   storeFactory: (info, meta) => new NativeBuildStore({ native: meetingBridge.forRequest(meta.request, meta.session, info.spaceId) }) });
 const databaseWizard = setupDatabaseWizard({ root, provider, bridge: meetingBridge, createWindow: createAuxiliaryWindow, app, ipcMain, Menu, MenuItem, shell });
-const selectionChat = setupSelectionChat({ ipcMain, provider, isWorkspaceContents: contents => !isSettings(contents) });
+// Only a rejected availability script in the same Electron session arms the
+// quota detector. Ordinary workspace and recording failures cannot arm it.
+const rejectedChat = new WeakMap();
+function signalQuotaCheck(contents) {
+  if (contents.isDestroyed() || !contents.getURL().startsWith('https://app.notion.com/')) return;
+  try { contents.send('notion-switch:quota-check', rejectedChat.has(contents.session)); } catch { /* tab navigated */ }
+}
+function chatCompatibility(ses, asset) {
+  if (asset) rejectedChat.set(ses, asset);
+  else if (!rejectedChat.delete(ses)) return;
+  for (const contents of require('electron').webContents.getAllWebContents()) {
+    if (!contents.isDestroyed() && contents.session === ses && !isSettings(contents)) signalQuotaCheck(contents);
+  }
+}
+const selectionChat = setupSelectionChat({ ipcMain, provider, isWorkspaceContents: contents => !isSettings(contents),
+  quotaAsset: ses => rejectedChat.get(ses), onQuota: asset => void settings.repairQuota(asset).catch(() => {}) });
 mock.agent.onDatabaseBuild = ({ prompt, pageId }) => databaseWizard.open({ pageId: uuid(pageId) || undefined, prompt });
 const nativeWriter = new NativeWriter({ root, provider, log,
   hasRecord: id => mock.hasRecord(id) || databaseBuild.owns({ threadId: id }),
@@ -357,12 +372,17 @@ async function route(request, passthrough, ses) {
       }, localSpeechEnabled: nativeSpeech.enabled, audioEndpoint: nativeSpeech.endpoint, inputMode: settings.speech.inputMode,
         prepare: async () => { if (nativeSpeech.enabled) await nativeSpeech.ready; } });
       if (adapted === null) return response;
+      if (adapted.kinds.includes('availability') && adapted.changed) chatCompatibility(ses, null);
       if (adapted.kinds.includes('audio') && nativeSpeech.enabled && adapted.changed) nativeSpeech.transportReady = true;
       if (adapted.kinds.includes('recording') && nativeSpeech.enabled && adapted.changed) nativeSpeech.lifecycleReady = true;
       if (adapted.kinds.includes('connection') && nativeSpeech.enabled) nativeSpeech.drainTransportReady = true;
     }
     catch (error) {
       const failedKinds = error.notionSwitchKinds || [error.notionSwitchKind];
+      if (failedKinds.includes('availability') && /^\d+-[a-f0-9]{16}\.js$/.test(compatAsset)) {
+        const status = provider.status();
+        if (status.mode === 'deepseek' && status.keyConfigured) chatCompatibility(ses, compatAsset);
+      }
       if (!failedKinds.length || !failedKinds.every(kind => ['availability', 'models', 'provider', 'autofill', 'attachments', 'selection'].includes(kind))) nativeSpeech.lifecycleReady = false;
       if (!compatibility.unsupportedAssets.includes(compatAsset)) { compatibility.unsupportedAssets.push(compatAsset); log({ type: 'local-provider-ui-unsupported', asset: compatAsset }); }
       return response;
@@ -452,6 +472,8 @@ function install(ses) {
   if (installed.has(ses)) return;
   installed.add(ses);
   registerSelectionChatMenu(ses);
+  ses.registerPreloadScript?.({ type: 'frame', filePath: path.join(__dirname, 'quota-chat-preload.cjs'),
+    matches: ['https://app.notion.com/*'] });
   registerThinkingMenuPreload(ses);
   const cache = startAssetCache({ session: ses, profile: cacheProfile, revision: cacheRevision, log, whenReady: app.whenReady(),
     preserveHttpOnAdapterChange: platform.id === 'win32' });
@@ -505,6 +527,7 @@ app.on('web-contents-created', (_event, contents) => {
   } catch {}
   contents.on('did-fail-load', (_event, code, description, url, mainFrame) => { if (mainFrame) log({ type: 'load-failed', code, description, origin: (() => { try { return new URL(url).origin; } catch { return 'unknown'; } })() }); });
   contents.on('did-finish-load', () => {
+    if (rejectedChat.has(contents.session)) signalQuotaCheck(contents);
     let origin = 'unknown', workspacePage = false;
     try {
       const url = new URL(contents.getURL());

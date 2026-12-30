@@ -20,6 +20,16 @@ class UpdateService {
     this.clientUpdates = clientUpdates || new ClientUpdate({ root, projectDirectory });
     this.load = load || (() => import(pathToFileURL(path.join(this.projectDirectory, 'scripts', 'runtime-update.mjs')).href));
   }
+  async repairQuota(asset) {
+    if (!/^\d+-[a-f0-9]{16}\.js$/.test(asset) || this.validationActive() || this.isBusy()) return;
+    if (!this.getCompatibility().unsupportedAssets?.includes(asset)) return;
+    this.quotaChecks ||= new Set();
+    if (this.quotaChecks.has(asset)) return;
+    this.quotaChecks.add(asset);
+    this.updating = true;
+    try { await this.startWorker('client-quota', [asset]); }
+    catch { this.updating = false; }
+  }
   validationActive() {
     if (this.updating) return true;
     const last = this.clientUpdates.last?.();
@@ -132,7 +142,7 @@ class UpdateService {
         if (done) return;
         done = true; clearTimeout(timer);
         child.removeAllListeners('message'); child.removeAllListeners('exit'); child.on('error', () => {});
-        if (ok && (live || mode === 'client-local' || mode === 'client-check')) {
+        if (ok && (live || mode === 'client-quota' || mode === 'client-local' || mode === 'client-check')) {
           if (live) child.once('message', value => {
             if (value?.restart !== true || !child.connected) return;
             const allowed = !this.isBusy();
@@ -140,6 +150,7 @@ class UpdateService {
           });
           child.once('exit', () => {
             this.updating = false;
+            if (mode === 'client-quota') return;
             const last = this.clientUpdates.last?.();
             if (['applying', 'testing', 'downloaded'].includes(last?.status)) this.clientUpdates.save('blocked', '更新检查中断，请重新尝试。', last);
           });

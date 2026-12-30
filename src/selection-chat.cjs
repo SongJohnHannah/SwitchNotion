@@ -43,7 +43,7 @@ function messagesFor(quote, history, question) {
   return messages;
 }
 
-function setupSelectionChat({ ipcMain, isWorkspaceContents, provider }) {
+function setupSelectionChat({ ipcMain, isWorkspaceContents, provider, quotaAsset = () => null, onQuota = () => {} }) {
   const conversations = new Map();
   const denied = { ok: false, error: '请从 Notion 文本选区打开「询问 AI」。' };
 
@@ -52,8 +52,21 @@ function setupSelectionChat({ ipcMain, isWorkspaceContents, provider }) {
     if (!senderFrame || senderFrame !== sender.mainFrame || !workspacePage(senderFrame.url) ||
         !sender.getLastWebPreferences()?.contextIsolation || !isWorkspaceContents(sender)) return denied;
     let chat = conversations.get(sender);
-    if (action === 'open') {
-      if (typeof token !== 'string' || !/^[a-f\d-]{36}$/.test(token) || typeof question !== 'string' || !question.trim()) return denied;
+    if (action === 'quota-notice' || action === 'quota-open') {
+      if (new URL(senderFrame.url).origin !== 'https://app.notion.com' || question !== undefined) return denied;
+      const asset = quotaAsset(sender.session);
+      if (!asset) return denied;
+      const status = provider.status();
+      if (status.mode !== 'deepseek' || !status.keyConfigured) return denied;
+      if (action === 'quota-notice') {
+        onQuota(asset);
+        return { ok: true };
+      }
+      if (chat) return { ok: false, error: '请先关闭正在使用的「询问 AI」。' };
+      question = '';
+    }
+    if (action === 'open' || action === 'quota-open') {
+      if (typeof token !== 'string' || !/^[a-f\d-]{36}$/.test(token) || typeof question !== 'string' || action === 'open' && !question.trim()) return denied;
       if (question.length > maxQuote) return { ok: false, error: '选中文字过长，请缩小选区后重试。' };
       chat?.close();
       chat = { token, frame: senderFrame, quote: question, history: [], generation: null };

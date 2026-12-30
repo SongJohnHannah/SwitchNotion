@@ -126,7 +126,7 @@ function setupSettings({ root, platform = createDesktopPlatform(), openNotion, i
       }
     }
   }).catch(() => {});
-  return { open, speech, collection, mediaTranscripts, updateStatus: () => updates.request('update.status'), isLoginSyncing: () => login.syncing || updates.updating,
+  return { open, speech, collection, mediaTranscripts, repairQuota: asset => updates.repairQuota(asset), updateStatus: () => updates.request('update.status'), isLoginSyncing: () => login.syncing || updates.updating,
     deepseekThinking: input => service.request(Object.hasOwn(input, 'effort') ? 'deepseek.thinking.save' : 'deepseek.thinking', input), status: () => {
     const opened = !!window && !window.isDestroyed(), prefs = opened ? window.webContents.getLastWebPreferences() : null;
     return { available: true, open: opened, ...(prefs ? { contextIsolation: prefs.contextIsolation, sandbox: prefs.sandbox, nodeIntegration: prefs.nodeIntegration } : {}) };

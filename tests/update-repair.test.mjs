@@ -98,7 +98,7 @@ test('repair uses a detached tree and pushes only the verified forward fix, keep
   const result = await repairUpdate({ ...f, client, select });
   assert.equal(calls, 1);
   assert.equal(result.sha?.length, 40, result.message);
-  assert.deepEqual(push, ['push', 'https://github.com/SongJohnHannah/SwitchNotion.git', result.sha + ':refs/heads/main']);
+  assert.deepEqual(push, ['push', 'git@github.com:SongJohnHannah/SwitchNotion.git', result.sha + ':refs/heads/main']);
   assert.equal(git('rev-parse', 'HEAD'), result.sha);
   assert.equal(git('diff', '--name-only', head, result.sha), 'scripts/labels.mjs\nsrc/widget.cjs');
   assert.equal(f.report.rows.find(item => item.id === 'chat').auto, 'passed');

@@ -7,18 +7,41 @@ const required = ['package.json', 'src/desktop-hook.cjs', 'src/update-service.cj
 function approvedRemote(value) {
   return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@(?:github\.com|ssh\.github\.com)(?::443)?\/)SongJohnHannah\/SwitchNotion(?:\.git)?$/i.test(value);
 }
+// Keep this policy scoped to Switch jobs. In particular, a desktop app may
+// inherit an IDE askpass helper even when Git's terminal prompt is disabled.
+function silentGitOptions(platform = process.platform, inherited = process.env) {
+  const env = Object.fromEntries(Object.entries(inherited).filter(([key]) =>
+    !/^(?:GIT_|GCM_|SSH_ASKPASS|VSCODE_GIT_)/i.test(key)));
+  const ssh = [
+    'ssh', '-o BatchMode=yes', '-o StrictHostKeyChecking=yes', '-o ConnectTimeout=10',
+    '-o NumberOfPasswordPrompts=0', '-o PasswordAuthentication=no', '-o KbdInteractiveAuthentication=no',
+    '-o AddKeysToAgent=no'
+  ];
+  if (platform === 'darwin') ssh.push('-o IgnoreUnknown=UseKeychain', '-o UseKeychain=no');
+  Object.assign(env, {
+    GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GCM_GUI_PROMPT: '0',
+    GH_PROMPT_DISABLED: '1', SSH_ASKPASS_REQUIRE: 'never', GIT_SSH_COMMAND: ssh.join(' ')
+  });
+  // An empty credential.helper resets inherited helper lists, including GCM
+  // and osxkeychain. Public HTTPS fetches still work. Writes use SSH only.
+  const config = ['credential.helper=', 'credential.interactive=false', 'core.askPass='];
+  return { env, args: config.flatMap(value => ['-c', value]) };
+}
+function repairRemote(remote) {
+  if (!approvedRemote(remote)) throw Error('未识别的推送目标。');
+  return /^https:/i.test(remote) ? 'git@github.com:' + repository + '.git' : remote;
+}
 class ClientUpdate {
   constructor({ root, projectDirectory, run } = {}) {
     this.root = root; this.project = projectDirectory;
     this.file = path.join(root, 'client-update.local.json');
     this.run = run || ((args, timeout = 15000) => new Promise((resolve, reject) => {
-      const env = { ...process.env };
-      for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
-      Object.assign(env, { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10' });
-      execFile('git', args, { cwd: this.project, env, windowsHide: true, timeout, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+      const { env, args: config } = silentGitOptions();
+      const child = execFile('git', [...config, ...args], { cwd: this.project, env, windowsHide: true, timeout, maxBuffer: 1024 * 1024 }, (error, stdout) => {
         if (error) reject(Object.assign(Error(error.code === 'ENOENT' ? '未找到 Git，请安装 Git 后再更新 Switch Notion。' : '代码仓库操作未完成。'), { code: error.code }));
         else resolve(stdout.trim());
       });
+      child.stdin?.end();
     }));
   }
   save(status, message, plan = {}, progress = null) {
@@ -75,6 +98,14 @@ class ClientUpdate {
     this.save('downloaded', '更新已下载，等待重启应用。', { before, after }, 30);
     return { before, after, available: true };
   }
+  async publishRepair(remote, base, sha, { dryRun = false } = {}) {
+    if (!revision(base) || !revision(sha)) throw Error('无效的修复版本。');
+    const destination = repairRemote(remote);
+    if (await this.run(['remote', 'get-url', '--push', '--all', 'origin']) !== remote) throw Error('推送目标已变化。');
+    const upstream = await this.run(['ls-remote', destination, 'refs/heads/main'], 30000);
+    if (upstream.split(/\s/)[0] !== base) throw Error('远端 main 已变化。');
+    await this.run(['push', ...(dryRun ? ['--dry-run'] : []), destination, sha + ':refs/heads/main'], 120000);
+  }
   async apply(plan) {
     if (!revision(plan?.before) || !revision(plan?.after)) throw Error('更新版本参数无效。');
     const current = await this.inspect({ clean: true });
@@ -93,4 +124,4 @@ class ClientUpdate {
     this.save('restored', '新代码未通过启动检查，已恢复更新前的代码。', plan);
   }
 }
-module.exports = { ClientUpdate, approvedRemote };
+module.exports = { ClientUpdate, approvedRemote, silentGitOptions, repairRemote };
