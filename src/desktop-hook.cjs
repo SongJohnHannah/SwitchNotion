@@ -476,13 +476,13 @@ function install(ses) {
     matches: ['https://app.notion.com/*'] });
   registerThinkingMenuPreload(ses);
   const cache = startAssetCache({ session: ses, profile: cacheProfile, revision: cacheRevision, log, whenReady: app.whenReady(),
-    preserveHttpOnAdapterChange: platform.id === 'win32' });
+    preserveHttpOnAdapterChange: true });
   cacheReady.set(ses, cache.ready);
   const handle = ses.protocol.handle.bind(ses.protocol);
   const workspaceRoute = async (request, normal) => {
     await cache.ready;
     const upstream = req => {
-      if (cache.reuseHttp || cache.canReuseAsset(req)) return normal(platform.id === 'win32' ? upstreamAssetRequest(req) : req);
+      if (cache.reuseHttp || cache.canReuseAsset(req)) return normal(upstreamAssetRequest(req));
       if (!['GET', 'HEAD'].includes(req.method) || !isNotion(new URL(req.url).hostname)) return normal(req);
       return normal(new Request(req, { cache: 'no-store' }));
     };
@@ -503,9 +503,13 @@ app.on('web-contents-created', (_event, contents) => {
   contents.on('unresponsive', () => log({ type: 'renderer-unresponsive', pid: process.pid }));
   contents.on('responsive', () => log({ type: 'renderer-responsive', pid: process.pid }));
   install(contents.session);
+  timing.track(contents, notionPageId);
   const loadURL = contents.loadURL.bind(contents);
   contents.loadURL = async (...args) => {
     await cacheReady.get(contents.session);
+    const wait = timing.beforeNavigation(args[0], BrowserWindow.fromWebContents(contents));
+    if (wait) await wait;
+    if (contents.isDestroyed()) return;
     return loadURL(...args);
   };
   try {

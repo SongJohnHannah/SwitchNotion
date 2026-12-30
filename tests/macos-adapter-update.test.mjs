@@ -64,6 +64,22 @@ test('Mac snapshots load with either an English or Chinese process locale', t =>
     assert.equal(hook, path.join(f.root, 'adapters', prepared.adapterHash, 'src', 'desktop-hook.cjs'));
   }
 });
+test('Mac window scheduling retains the workspace cache without altering the signed app', t => {
+  const f = fixture(t);
+  const original = fs.readFileSync('src/desktop-hook.cjs', 'utf8');
+  fs.writeFileSync(f.hook, original);
+  const first = prepareRuntime(f); acceptRuntime(f);
+  const files = bundleBytes(f.resourcesPath);
+  fs.writeFileSync(f.hook, original.replace('install(contents.session);', 'install(contents.session); // local timing'));
+  const next = prepareRuntime(f); acceptRuntime(f);
+  assert.notEqual(next.adapterHash, first.adapterHash);
+  assert.equal(next.assetHash, first.assetHash);
+  fs.writeFileSync(f.hook, original.replace('await adaptResponse(', 'await newResponse('));
+  assert.notEqual(prepareRuntime(f).assetHash, first.assetHash);
+  assert.deepEqual(bundleBytes(f.resourcesPath), files);
+  assert.equal(f.signingCalls(), 1);
+});
+
 test('Mac startup packs follow verified snapshots, reuse unchanged bytes and roll back without signing', t => {
   const f = fixture(t), src = path.dirname(f.hook);
   fs.copyFileSync('src/startup-pack.cjs', path.join(src, 'startup-pack.cjs'));

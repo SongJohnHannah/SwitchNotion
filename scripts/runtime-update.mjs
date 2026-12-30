@@ -101,7 +101,20 @@ function adapterSource(sourceProject) {
   const entries = [];
   return { files: readAdapterTree(src, entries), entries };
 }
-function readAdapter(sourceProject, collect = false, snapshot = adapterSource(sourceProject), previousDir) {
+// Local window scheduling and upstream HTTP policy don't change the script
+// bytes served by route(). Keep the protocol, transforms and debugger flags
+// in the key. If a boundary moves, hash the whole hook.
+function webHook(bytes) {
+  const text = bytes.toString('utf8');
+  const begin = text.indexOf("app.on('web-contents-created',");
+  const end = text.indexOf("contents.debugger.attach(", begin);
+  if (begin < 0 || end <= begin || !text.includes('async function route(')) return bytes;
+  return Buffer.from((text.slice(0, begin) + text.slice(end))
+    .replace("preserveHttpOnAdapterChange: platform.id === 'win32'", 'preserveHttpOnAdapterChange: true')
+    .replace("normal(platform.id === 'win32' ? upstreamAssetRequest(req) : req)", 'normal(upstreamAssetRequest(req))'));
+}
+
+function readAdapter(sourceProject, collect = false, snapshot = adapterSource(sourceProject), previousDir, migrateHook = false) {
   let legacy = previousDir && createHash('sha256');
   const hash = createHash('sha256'), assets = createHash('sha256');
   for (const entry of snapshot.entries) {
@@ -117,7 +130,7 @@ function readAdapter(sourceProject, collect = false, snapshot = adapterSource(so
       if (/^src\/(?:launch-timing|asset-cache|local-records|responsiveness|settings-preload|update-checklist|update-service|client-update)\.cjs$/.test(relative)) {
         // Reconstruct the old key once, using only the previous local-only
         // modules. Every web-affecting byte must still match the old key.
-        if (legacy) {
+        if (legacy && !migrateHook) {
           try {
             const old = path.join(previousDir, path.basename(file));
             const stat = fs.lstatSync(old, { throwIfNoEntry: false });
@@ -127,8 +140,24 @@ function readAdapter(sourceProject, collect = false, snapshot = adapterSource(so
         }
         continue;
       }
-      legacy?.update(name).update(bytes);
-      assets.update(name).update(bytes);
+      if (relative === 'src/desktop-hook.cjs') {
+        const web = webHook(bytes);
+        // Upgrade the previous key only when the installed hook has identical
+        // web logic and all other web files reconstruct the recorded digest.
+        if (legacy) {
+          try {
+            const old = path.join(previousDir, 'desktop-hook.cjs'), stat = fs.lstatSync(old);
+            if (!stat.isFile() || stat.size > 1024 * 1024) throw Error();
+            const previous = fs.readFileSync(old);
+            if (web.equals(webHook(previous))) legacy.update(name).update(previous);
+            else legacy = null;
+          } catch { legacy = null; }
+        }
+        assets.update(name).update(web);
+      } else {
+        legacy?.update(name).update(bytes);
+        assets.update(name).update(bytes);
+      }
     }
   }
   const compatibility = fs.readFileSync(new URL('./desktop-compat.mjs', import.meta.url));
@@ -412,11 +441,11 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
   }
   let stage, installed = false;
   try {
-    const previousDir = !previous?.webHash && !previous?.pendingValidation && /^[a-f0-9]{64}$/.test(previous?.adapterHash)
+    const previousDir = (!previous?.webHash || previous.webHashVersion !== 2) && !previous?.pendingValidation && /^[a-f0-9]{64}$/.test(previous?.adapterHash)
       ? platform.id === 'darwin' ? path.join(root, 'adapters', previous.adapterHash, 'src') : path.join(runtimeLayout.resources, 'notion-switch')
       : undefined;
-    const { adapterHash: adapter, assetHash: webHash, legacyHash, files } = readAdapter(sourceProject, true, snapshot, previousDir);
-    const assetHash = (previous?.webHash === webHash || legacyHash && legacyHash === previous?.assetHash) ? previous.assetHash : webHash;
+    const { adapterHash: adapter, assetHash: webHash, legacyHash, files } = readAdapter(sourceProject, true, snapshot, previousDir, !!previous?.webHash);
+    const assetHash = (previous?.webHash === webHash || legacyHash && legacyHash === (previous?.webHash || previous?.assetHash)) ? previous.assetHash : webHash;
     const last = readJson(local(root, 'update-status.json'));
     const explicitSync = syncOriginal || force;
     const mac = platform.id === 'darwin', bootstrap = mac && createHash('sha256').update(fs.readFileSync(path.join(sourceProject, 'src/macos-adapter-loader.cjs'))).digest('hex');
@@ -444,7 +473,7 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
         return { ...current, updateStatus: deferred ? 'deferred' : 'current' };
       }
       writeJson(local(root, 'adapter-previous.json'), previous);
-      const prepared = { ...previous, adapterHash: adapter, webHash, assetHash, startupPackHash, previousAdapterHash: previous.adapterHash, updateKind: 'adapter', preparedAt: new Date().toISOString(), pendingValidation: true };
+      const prepared = { ...previous, adapterHash: adapter, webHashVersion: 2, webHash, assetHash, startupPackHash, previousAdapterHash: previous.adapterHash, updateKind: 'adapter', preparedAt: new Date().toISOString(), pendingValidation: true };
       writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已更新接管组件，正在验证启动；Mac 应用签名保持不变。', checkedAt: new Date().toISOString() });
       writeJson(marker, prepared);
       return { ...prepared, updateStatus: 'prepared', signaturePreserved: true };
@@ -478,7 +507,7 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
       const applyAdapter = offlineFiles => {
         updateWindowsAdapter(root, previous, files, verifySource, offlineFiles);
         installed = true;
-        const prepared = { ...previous, adapterHash: adapter, webHash, assetHash, startupPackHash, preparedAt: new Date().toISOString(), pendingValidation: true,
+        const prepared = { ...previous, adapterHash: adapter, webHashVersion: 2, webHash, assetHash, startupPackHash, preparedAt: new Date().toISOString(), pendingValidation: true,
           launchCacheHash: snapshot && saveLaunchCache(root, snapshot) };
         writeJson(marker, prepared);
         writeJson(local(root, 'update-status.json'), { status: 'prepared', message: '已更新接管组件，正在验证启动。', checkedAt: new Date().toISOString() });
@@ -510,7 +539,7 @@ function prepareFromSource({ root = stateRoot, platform = createDesktopPlatform(
     if (fs.existsSync(local(root, 'runtime'))) { move(root, 'runtime', 'runtime-previous'); if (previous) writeJson(local(root, 'runtime-previous.json'), previous); }
     try { move(root, stage, 'runtime'); installed = true; }
     catch (error) { if (fs.existsSync(local(root, 'runtime-previous'))) move(root, 'runtime-previous', 'runtime'); throw error; }
-    const prepared = { platform: platform.id, version: build.version, source: sourceLayout.appRoot, sourceHash: build.hash, adapterHash: adapter, webHash, assetHash, startupPackHash,
+    const prepared = { platform: platform.id, version: build.version, source: sourceLayout.appRoot, sourceHash: build.hash, adapterHash: adapter, webHashVersion: 2, webHash, assetHash, startupPackHash,
       ...(windows ? { sourceExecutableFingerprint: sourceExecutable.fingerprint, runtimeExecutableFingerprint,
         launchCacheHash: snapshot && saveLaunchCache(root, snapshot) } : {}),
       ...(mac ? { macBootstrapHash: bootstrap, updateKind: 'runtime' } : {}),

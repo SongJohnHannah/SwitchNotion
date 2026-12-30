@@ -369,6 +369,30 @@ test('local collection and backend edits update the adapter without invalidating
   assert.notEqual(changed.assetHash, first.assetHash);
 });
 
+test('changing desktop window scheduling keeps the installed web cache, changing response code refreshes it', t => {
+  const f = fixture(t), hook = path.join(f.sourceProject, 'src/desktop-hook.cjs');
+  build(f.source, '7.46.1');
+  const original = fs.readFileSync('src/desktop-hook.cjs', 'utf8');
+  fs.writeFileSync(hook, original);
+  const before = prepareRuntime(f); acceptRuntime(f);
+  const marker = path.join(f.root, 'prepared.json');
+  const old = JSON.parse(fs.readFileSync(marker));
+  delete old.webHashVersion;
+  old.webHash = old.assetHash = sha256(Buffer.concat([Buffer.from(path.join('src', 'desktop-hook.cjs') + original),
+    fs.readFileSync('scripts/desktop-compat.mjs')]));
+  fs.writeFileSync(marker, JSON.stringify(old));
+  const changed = original.replace('install(contents.session);', 'install(contents.session); // scheduling');
+  fs.writeFileSync(hook, changed);
+  const next = prepareRuntime(f); acceptRuntime(f);
+  assert.notEqual(next.adapterHash, before.adapterHash);
+  assert.equal(next.assetHash, old.assetHash);
+  fs.writeFileSync(hook, changed.replace('install(contents.session);', 'install(contents.session); // new timing'));
+  assert.equal(prepareRuntime(f).assetHash, old.assetHash);
+  acceptRuntime(f);
+  fs.writeFileSync(hook, changed.replace('await adaptResponse(', 'await newResponse('));
+  assert.notEqual(prepareRuntime(f).assetHash, old.assetHash);
+});
+
 test('upgrading the cache key preserves a matching installed web adapter across local edits', t => {
   const f = fixture(t), src = path.join(f.sourceProject, 'src'), marker = path.join(f.root, 'prepared.json');
   build(f.source, '7.46.1');

@@ -45,6 +45,10 @@ jobs:
           package-manager-cache: false
       - name: Verify non-interactive Git and quota recovery
         run: node --test --test-name-pattern="credential windows|HTTP 401|quota|background check" tests/client-update.test.mjs tests/quota-recovery.test.mjs
+      - name: Verify workspace restore and cache invalidation
+        run: |
+          node -e "require('node:fs').mkdirSync('.notion-switch', {recursive:true})"
+          node --test --test-name-pattern="workspace DOM|SPA restore|hidden Quick|early content|changing desktop window|Mac window scheduling|upgrading the cache key" tests/restore-priority.test.mjs tests/runtime-update.test.mjs tests/macos-adapter-update.test.mjs
       - name: Build ZIP and checksum
         shell: pwsh
         env:
