@@ -373,6 +373,69 @@ test('row audits reject conflicts, missing facts, invalid ranges and out-of-orde
   await assert.rejects(auditSegment(['键位'], '第二段', async () => '1 K'), /保留已完成/);
 });
 
+test('row audits recheck whole conflicting groups and missing lines with fresh local numbering', async () => {
+  const { auditSegment } = require('../src/collection/segment-audit.cjs');
+  const requests = [];
+  const answers = ['1 K 一\n2-3 C\n3-4 D\n5 K 五\n7 U', '无法输出',
+    '```markdown\n* 1～2 K 二和三\n3 C\n```', '1 K 六'];
+  const result = await auditSegment([...'一二三四五六七'], '第 2/3 段', async messages => {
+    requests.push(messages[1].content.split('\n').slice(1));
+    return answers.shift();
+  });
+  assert.deepEqual(requests.slice(2), [['1 二', '2 三', '3 四'], ['1 六']]);
+  assert.equal(result.codes.join(''), 'KKKCKKU');
+  assert.deepEqual(result.groups.map(g => [g.from, g.to, g.fact]), [
+    [1, 1, '一'], [2, 3, '二和三'], [4, 4, ''], [5, 5, '五'], [6, 6, '六'], [7, 7, '']
+  ]);
+});
+
+test('persistent audit failures are bounded, identify the original rows and never invent classifications', async () => {
+  const { auditSegment } = require('../src/collection/segment-audit.cjs');
+  let calls = 0;
+  const lines = Array(114).fill('正文');
+  await assert.rejects(auditSegment(lines, '第 1/6 段', async () => {
+    calls++;
+    return calls <= 2 ? '1-112 C\n114 U' : '1 K';
+  }), /第 1\/6 段的第 113 行.*保留已完成/);
+  assert.equal(calls, 4);
+  calls = 0;
+  await assert.rejects(auditSegment(lines, '第一段', async () => {
+    calls++;
+    return '格式错误';
+  }), /第一段.*未通过/);
+  assert.equal(calls, 8);
+});
+
+test('dense extraction resumes inside a split audit without submitting verified rows again', async () => {
+  const document = normalizeDocument({ url: 'https://example.com/lesson', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
+  const [video] = document.nodes;
+  const job = { options: preferences(), document, resources: { [video.id]: { asset: { path: '/lesson.mp4', audio: false, duration: 12 } } },
+    analyses: { [video.id]: { ocr: { dense: true, text: '【精扫画面文字】\n甲\n乙\n丙' } } } };
+  const requests = [];
+  let saved;
+  const engine = new CollectionExtraction({ provider: {
+    config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+      if (!messages[0].content.startsWith('只做逐行')) throw Error('stop before notes');
+      const rows = messages[1].content.split('\n').slice(1);
+      requests.push(rows);
+      if (requests.length <= 2) yield '无法识别的表头\n1-' + rows.length + ' C';
+      else if (requests.length === 3) yield '1-' + rows.length + ' K 前半段';
+      else if (requests.length === 4) throw Error('interrupted in second half');
+      else yield '1-' + rows.length + ' U';
+    }
+  } });
+  await assert.rejects(engine.run(job, document.nodes, { save: () => { saved = JSON.parse(JSON.stringify(job)); } }), /interrupted/);
+  assert.equal(saved.extractionWork.audits.length, 0);
+  assert.equal(saved.extractionWork.partialAudit.groups[0].fact, '前半段');
+  await assert.rejects(engine.run(saved, document.nodes), /stop before notes/);
+  assert.equal(requests.length, 5);
+  assert.deepEqual(requests[4], requests[3]);
+  const { audits, partialAudit } = saved.extractionWork;
+  assert.equal(partialAudit, undefined);
+  assert.equal(audits[0].codes, 'K'.repeat(requests[2].length) + 'U'.repeat(requests[3].length));
+  assert.equal(audits[0].groups[1].to, requests[0].length);
+});
+
 test('opening resumes from the published detail text alone, ignoring premature conclusions and discarded evidence', async () => {
   const document = normalizeDocument({ url: 'https://example.com/article', nodes: [
     { kind: 'paragraph', text: '未采用的初稿上限是 99 份。更正后限额为 30 份。' }

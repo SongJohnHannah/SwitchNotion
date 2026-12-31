@@ -18,44 +18,111 @@ function auditMessages(lines, label) {
   ];
 }
 
-function parseReview(output, size) {
+function checkGroups(entries, size, malformed = false) {
   const groups = [], codes = Array(size).fill('');
+  for (const group of entries) {
+    const { from, to, code, fact } = group || {};
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from || to > size ||
+        !['K', 'C', 'D', 'U'].includes(code) || typeof fact !== 'string' || (code === 'K' && !fact.trim())) {
+      malformed = true;
+      continue;
+    }
+    groups.push(group);
+    for (let k = from - 1; k < to; k++) codes[k] = codes[k] ? '!' : code;
+  }
+  const ordered = groups.every((group, i) => group.from === (i ? groups[i - 1].to + 1 : 1));
+  const valid = !malformed && ordered && groups.length > 0 && codes.every(code => code && code !== '!');
+  return { groups, codes, valid, malformed };
+}
+
+function parseReview(output, size) {
+  const groups = [];
   let malformed = false;
   for (const raw of output.split(/\r?\n/)) {
     const line = raw.trim();
-    if (!line || /^```(?:text)?$/.test(line)) continue;
-    const match = line.match(/^(?:-\s*)?(\d+)(?:\s*[-–—~至]\s*(\d+))?[\s:：|]+([KCDU])(?:[\s:：|]+(.*))?$/iu);
+    if (!line || /^```(?:text|markdown|md)?$/i.test(line)) continue;
+    const match = line.match(/^(?:[-*•]\s*)?(\d+)(?:\s*[-–—－~～至]\s*(\d+))?[\s:：|｜]+([KCDU])(?:[\s:：|｜]+(.*))?$/iu);
     if (!match) {
       malformed = true;
       continue;
     }
     const from = Number(match[1]), to = Number(match[2] || match[1]);
     const code = match[3].toUpperCase(), fact = match[4]?.trim() || '';
-    if (from < 1 || to < from || to > size || (code === 'K' && !fact)) {
-      malformed = true;
-      continue;
-    }
     groups.push({ from, to, code, fact });
-    for (let k = from - 1; k < to; k++) codes[k] = codes[k] ? '!' : code;
   }
-  const ordered = groups.every((group, i) => group.from === (i ? groups[i - 1].to + 1 : 1));
-  const valid = !malformed && ordered && groups.length > 0 && codes.every(code => code && code !== '!');
-  return { groups, codes, valid };
+  return checkGroups(groups, size, malformed);
 }
 
-async function auditSegment(lines, label, generate) {
-  if (!lines.length) return { groups: [], codes: [], valid: true };
-  const messages = auditMessages(lines, label);
-  const first = await generate(messages);
-  let result = parseReview(first, lines.length);
-  if (!result.valid) {
-    const bad = result.codes.flatMap((code, i) => !code || code === '!' ? [i + 1] : []);
-    const error = bad.length ? '这些行号缺失或冲突：' + bad.join('、') : '存在越界、顺序或格式错误';
-    const repaired = await generate([...messages, { role: 'assistant', content: first },
-      { role: 'user', content: error + '。请按顺序重发完整覆盖表。1 到 ' + lines.length + ' 每一行都应且只应出现一次，K 必须写事实。' }]);
-    result = parseReview(repaired, lines.length);
+// Groups are indivisible: a fact for 3-7 cannot safely be assigned to 3-5
+// when another group overlaps 6-7. Recheck both groups in full.
+function gaps(groups, size) {
+  const missing = [];
+  let next = 1;
+  for (const { from, to } of groups) {
+    if (from > next) missing.push({ from: next, to: from - 1 });
+    next = to + 1;
   }
-  if (!result.valid) throw Error('逐行覆盖表仍有缺漏、重叠或格式错误，保留已完成的片段。');
+  if (next <= size) missing.push({ from: next, to: size });
+  return missing;
+}
+
+function reusable(result) {
+  if (result.malformed) return [];
+  const groups = result.groups.filter(({ from, to }) => !result.codes.slice(from - 1, to).includes('!'));
+  if (groups.some((group, i) => i && group.from <= groups[i - 1].to)) return [];
+  const missing = gaps(groups, result.codes.length);
+  return missing.length && missing.length <= 2 ? groups : [];
+}
+
+function issue(result, offset = 0) {
+  const bad = result.codes.flatMap((code, i) => !code || code === '!' ? [offset + i + 1] : []);
+  if (bad.length) return '缺失或冲突的行号：' + bad.slice(0, 16).join('、') + (bad.length > 16 ? '等' : '');
+  return result.malformed ? '存在越界或格式错误' : '行号顺序错误';
+}
+
+async function auditSegment(lines, label, generate, { saved = [], save = () => {}, progress = () => {}, origin = '' } = {}) {
+  if (!lines.length) return { groups: [], codes: [], valid: true };
+  const restored = checkGroups(Array.isArray(saved) ? saved : [], lines.length);
+  const groups = !restored.malformed && restored.groups.every((g, i) => !i || g.from > restored.groups[i - 1].to)
+    ? restored.groups : [];
+  async function review({ from, to }, depth) {
+    const size = to - from + 1;
+    const range = from === to ? `第 ${from} 行` : `第 ${from}–${to} 行`;
+    if (size < lines.length) progress(`正在补查${label}的${range}…`);
+    const messages = auditMessages(lines.slice(from - 1, to), label + (from === 1 ? origin : ''));
+    const first = await generate(messages);
+    let result = parseReview(first, size);
+    if (!result.valid) {
+      const repaired = await generate([...messages, { role: 'assistant', content: first },
+        { role: 'user', content: issue(result) + '。请按顺序重发完整覆盖表。1 到 ' + size + ' 每一行都应且只应出现一次，K 必须写事实。' }]);
+      const second = parseReview(repaired, size);
+      if (second.valid || !reusable(result).length || reusable(second).length) result = second;
+    }
+    const accepted = result.valid ? result.groups : reusable(result);
+    if (accepted.length) {
+      groups.push(...accepted.map(g => ({ ...g, from: g.from + from - 1, to: g.to + from - 1 })));
+      groups.sort((a, b) => a.from - b.from);
+      if (result.valid && size === lines.length) return;
+      save([...groups]);
+      if (result.valid) return;
+    }
+    // At most two child requests per branch and three levels of subdivision.
+    if (size === 1 || depth >= 3) {
+      throw Error(`${label}的${range}逐行核查未通过（${issue(result, from - 1)}）。保留已完成的片段，请继续／重试。`);
+    }
+    if (accepted.length) {
+      for (const gap of gaps(accepted, size)) {
+        await review({ from: gap.from + from - 1, to: gap.to + from - 1 }, depth + 1);
+      }
+    } else {
+      const middle = Math.floor((from + to) / 2);
+      await review({ from, to: middle }, depth + 1);
+      await review({ from: middle + 1, to }, depth + 1);
+    }
+  }
+  for (const gap of gaps(groups, lines.length)) await review(gap, 0);
+  const result = checkGroups(groups, lines.length);
+  if (!result.valid) throw Error(label + '逐行核查合并失败，保留已完成的片段。');
   return result;
 }
 module.exports = { guide, auditLines, auditMessages, parseReview, auditSegment };

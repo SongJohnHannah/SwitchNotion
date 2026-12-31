@@ -487,9 +487,16 @@ class CollectionExtraction {
           signal?.throwIfAborted();
           const lines = auditLines(chunk.text);
           progress(`正在逐行核查${label}，共 ${lines.length} 行…`);
-          const result = await auditSegment(lines, label + origin, messages =>
-            generate(messages, { ...config, thinking: 'disabled' }));
+          const result = await auditSegment(lines, label, messages => {
+            signal?.throwIfAborted();
+            return generate(messages, { ...config, thinking: 'disabled' });
+          }, {
+            saved: checkpoint.partialAudit?.index === i ? checkpoint.partialAudit.groups : [],
+            save: groups => { checkpoint.partialAudit = { index: i, groups }; save(); },
+            progress, origin
+          });
           audit = checkpoint.audits[i] = { codes: result.codes.join(''), groups: result.groups };
+          delete checkpoint.partialAudit;
           save();
         }
         progress(`正在复核${label}的知识点与原句…`);
