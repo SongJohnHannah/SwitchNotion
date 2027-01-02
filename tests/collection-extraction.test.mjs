@@ -505,6 +505,73 @@ test('segment changes require a literal quote from this segment and leave unrela
   await assert.rejects(compare(async () => foreign), /查漏结果无法核对/);
 });
 
+test('segment comparison keeps a literal single-line anchor for adjacent transcript rows', async () => {
+  const { compareSegment } = require('../src/collection/segment-comparison.cjs');
+  const lines = ['课堂上先检查', '设备是否已经连接成功', '已经连接成功后再点击保存。'];
+  const draft = '- [口述] [要点] 先检查连接。 [回看]「先检查设备是否已经连接成功」';
+  const options = { label: '第 2/7 段，开头来自素材 1 · 逐字稿', lines, transcripts: [lines.join('\n')],
+    draft, audit: { codes: 'KKK', groups: [] }, valid: () => true };
+  let calls = 0;
+  const revised = await compareSegment({ ...options, generate: async () => {
+    calls++;
+    return '+ [口述] [要点] 连上后保存。 [回看]「设备是否已经连接成功后再点击保存」\n' +
+      '~1 [口述] [要点] 确认连接。 [回看]「先检查 设备是否已经连接成功」';
+  } });
+  assert.equal(calls, 1);
+  assert.equal(revised, '- [口述] [要点] 确认连接。 [回看]「设备是否已经连接成功」\n' +
+    '- [口述] [要点] 连上后保存。 [回看]「已经连接成功后再点击保存」');
+  assert.equal(await compareSegment({ ...options, generate: async () => '无' }),
+    '- [口述] [要点] 先检查连接。 [回看]「设备是否已经连接成功」');
+});
+
+test('segment retries identify unverifiable changes without joining separate sources or skipping words', async () => {
+  const { compareSegment } = require('../src/collection/segment-comparison.cjs');
+  const lines = ['课堂上先检查', '设备是否已经连接成功', '点击保存按钮'];
+  for (const quote of ['先检查设备是否已经连接成功', '连接失败点击保存按钮', '先检查点击保存按钮']) {
+    const generate = async messages => {
+      if (messages.length > 2) assert.match(messages.at(-1).content, /第 2 行.*引文/);
+      return '+ [口述] [要点] 点击保存。 [回看]「点击保存按钮」\n~1 [口述] [要点] 检查连接。 [回看]「' + quote + '」';
+    };
+    await assert.rejects(compareSegment({ label: '第二段', lines, transcripts: [lines[0], lines.slice(1).join('\n')],
+      draft: '- 旧版操作', audit: { codes: 'KKK', groups: [] }, valid: () => true, generate }), /查漏结果无法核对.*第 2 行.*引文.*保留此前进度/);
+  }
+});
+
+test('resuming comparison reuses earlier work and only repairs transcript anchors within the current chunk', async () => {
+  const document = normalizeDocument({ url: 'https://example.com/lesson', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
+  const [video] = document.nodes;
+  const transcript = { text: '前一段的讲解。\n' + '讲解操作原理。'.repeat(1690) + '\n' + '过渡内容。\n'.repeat(100) + '先检查连接\n再点击保存按钮。' };
+  const job = { options: preferences(), document, resources: { [video.id]: { asset: { path: '/lesson.mp4', audio: true } } },
+    analyses: { [video.id]: { transcript, ocr: { dense: true, text: '【精扫画面文字】\n操作示范' } } } };
+  const calls = [];
+  let resume = false;
+  const engine = new CollectionExtraction({ provider: {
+    config: () => ({ mode: 'deepseek' }), key: () => 'fixture', async *generate({ messages }) {
+      const system = messages[0].content;
+      if (system.startsWith('只做逐行')) {
+        yield '1-' + (messages[1].content.split('\n').length - 1) + ' K 操作示范';
+      } else if (system.includes('只输出证据笔记')) {
+        yield '- 初稿';
+      } else if (system.startsWith('逐段查漏')) {
+        const second = messages[1].content.startsWith('第 2/2 段，开头来自素材 1 · 逐字稿');
+        calls.push(second ? 2 : 1);
+        if (!second) yield '无';
+        else yield '~1 [口述] [要点] 检查后保存。 [回看]「' + (resume ? '先检查连接再点击保存按钮' : '前一段的讲解') + '」';
+      } else {
+        throw Error('stop before merge');
+      }
+    }
+  } });
+  await assert.rejects(engine.run(job, document.nodes), /第 2\/2 段.*查漏结果无法核对.*引文/);
+  assert.deepEqual(job.extractionWork.comparisons, [true]);
+  resume = true;
+  const saved = structuredClone(job);
+  await assert.rejects(engine.run(saved, saved.document.nodes), /stop before merge/);
+  assert.deepEqual(calls, [1, 2, 2, 2]);
+  assert.deepEqual(saved.extractionWork.parts, ['- 初稿', '- 初稿']);
+  assert.deepEqual(saved.extractionWork.comparisons, [true, '- [口述] [要点] 检查后保存。 [回看]「再点击保存按钮」']);
+});
+
 test('even a single dense segment is checked before writing details', async () => {
   const document = normalizeDocument({ url: 'https://example.com/lesson', nodes: [{ kind: 'video', url: 'https://example.com/video.mp4' }] });
   const [video] = document.nodes;

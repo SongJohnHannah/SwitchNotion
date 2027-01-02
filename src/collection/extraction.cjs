@@ -516,8 +516,11 @@ class CollectionExtraction {
         const label = `第 ${i + 1}/${chunks.length} 段`;
         progress('正在逐段对照原文与笔记查漏：' + label + '…');
         const draft = checkpoint.parts[i];
+        const end = chunk.offset + chunk.text.length;
+        const transcripts = sourceRanges.filter(r => r.transcriptStart < end && r.end > chunk.offset)
+          .map(r => material.slice(Math.max(chunk.offset, r.transcriptStart), Math.min(end, r.end)));
         const revised = await compareSegment({
-          label: label + (chunk.origin ? '，开头来自' + chunk.origin : ''), lines: auditLines(chunk.text),
+          label: label + (chunk.origin ? '，开头来自' + chunk.origin : ''), lines: auditLines(chunk.text), transcripts,
           audit: checkpoint.audits[i], draft, related: related(i),
           sourceRule: chunk.hasTranscript ? '' : noTranscriptRule,
           generate: messages => generate(messages, { ...config, thinking: 'disabled' }),

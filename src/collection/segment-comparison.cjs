@@ -52,30 +52,75 @@ function relatedNotes(drafts) {
   };
 }
 
+// ASR rows can break a sentence or repeat words at the boundary. Require
+// complete coverage across one boundary, then keep only a literal locator.
+function transcriptAnchor(quote, rows, source) {
+  let anchor;
+  for (const lines of rows) {
+    for (let i = 1; i < lines.length; i++) {
+      const left = lines[i - 1], right = lines[i];
+      if (!left.includes(quote[0]) || !right.includes(quote.at(-1))) continue;
+      // Find the longest matching suffix and prefix. They may overlap in
+      // the quote, but only a space inserted at the line break may be absent.
+      let end = Math.min(left.length, quote.length), start = Math.max(0, quote.length - right.length);
+      while (end && !left.endsWith(quote.slice(0, end))) end--;
+      while (start < quote.length && !right.startsWith(quote.slice(start))) start++;
+      if (!end || start === quote.length || (start > end && quote.slice(end, start) !== ' ')) continue;
+      const candidate = end >= quote.length - start ? quote.slice(0, end) : quote.slice(start);
+      const offset = source.indexOf(candidate);
+      if (anchor || [...candidate].length < 3 || offset < 0 || offset !== source.lastIndexOf(candidate)) return null;
+      anchor = candidate;
+    }
+  }
+  return anchor;
+}
+
 function applyChanges(response, source, draft) {
-  if (!response.trim()) return null;
-  if (response.trim() === '无') return draft;
+  if (!response.trim()) return { issue: '回复为空' };
+  if (response.trim() === '无') return { text: draft };
   const notes = draft.split(/\r?\n/).filter(line => line.trim());
   const size = notes.length, replaced = new Set();
-  for (const line of response.trim().split(/\r?\n/)) {
+  const issues = [];
+  for (const [index, line] of response.trim().split(/\r?\n/).entries()) {
     if (!line.trim()) continue;
+    const row = '回复第 ' + (index + 1) + ' 行';
     const match = line.trim().match(/^(?:\+|~([1-9]\d*))\s+(.+?\[要点\]\s*\S.*?\[回看\]\s*「(.{3,500})」)$/u);
-    if (!match || !source.includes(match[3]) || /\[S\d+\]|\x60{3}/u.test(match[2])) return null;
+    if (!match || /\[S\d+\]|\x60{3}/u.test(match[2])) {
+      issues.push(row + '格式错误');
+      continue;
+    }
+    if (!source.includes(match[3])) {
+      issues.push(row + '引文在本段单行原文中找不到');
+      continue;
+    }
     const next = '- ' + match[2];
     if (!match[1]) {
       if (!notes.includes(next)) notes.push(next);
     } else {
       const i = Number(match[1]) - 1;
-      if (i >= size || replaced.has(i)) return null;
+      if (i >= size || replaced.has(i)) {
+        issues.push(row + (i >= size ? '替换编号越界' : '替换编号重复'));
+        continue;
+      }
       replaced.add(i);
       notes[i] = next;
     }
   }
-  return notes.join('\n');
+  return issues.length ? { issue: issues.slice(0, 8).join('，') } : { text: notes.join('\n') };
 }
 
-async function compareSegment({ label, lines, audit, draft, related, sourceRule, generate, valid }) {
+async function compareSegment({ label, lines, transcripts = [], audit, draft, related, sourceRule, generate, valid }) {
   const source = lines.join('\n');
+  const rows = transcripts.map(text => text.split('\n').map(line => line.trim()));
+  const locate = text => {
+    if (!rows.length) return text;
+    return text.replace(/^(.*?\[回看\][ \t]*「)(.{3,500})」(?=[ \t]*$)/gmu, (original, prefix, quote) => {
+      if (!prefix.split('[要点]')[0].includes('[口述]') || /\[S\d+\]|\x60{3}/u.test(quote) || source.includes(quote)) return original;
+      const anchor = transcriptAnchor(quote, rows, source);
+      return anchor ? prefix + anchor + '」' : original;
+    });
+  };
+  draft = locate(draft);
   const numbered = draft.split(/\r?\n/).filter(line => line.trim()).map((line, i) => (i + 1) + ' ' + line);
   const messages = [
     { role: 'system', content: [gapGuide, sourceRule].filter(Boolean).join('\n') },
@@ -85,14 +130,16 @@ async function compareSegment({ label, lines, audit, draft, related, sourceRule,
       '本段笔记（替换使用这里的编号）', ...numbered, '其他段相关摘记（仅作对照）', related || '暂无'
     ].join('\n') }
   ];
+  let issue;
   for (let attempt = 0; attempt < 2; attempt++) {
     const output = await generate(messages);
-    const result = applyChanges(output, source, draft);
-    if (result && valid(result)) return result;
+    const result = applyChanges(locate(output), source, draft);
+    if (result.text && valid(result.text)) return result.text;
+    issue = result.issue || '本段没有逐字稿，不能标注口述来源';
     messages.push({ role: 'assistant', content: output }, { role: 'user',
-      content: '上次未通过格式、来源或引文核验。请重发全部修改。只用 + 或 ~编号 开头，替换编号必须来自本段笔记且不能重复。逐字复制本段原文作引文。确无修改只输出“无”。' });
+      content: issue + '。请重发全部修改。只用 + 或 ~编号 开头，替换编号必须来自本段笔记且不能重复。引文只复制本段同一行内连续的 3–500 字，不跨行或改字。确无修改只输出“无”。' });
   }
-  throw Error(label + '查漏结果无法核对，已保留此前进度。');
+  throw Error(label + '查漏结果无法核对（' + issue + '），已保留此前进度。');
 }
 
 module.exports = { gapGuide, relatedNotes, compareSegment };
